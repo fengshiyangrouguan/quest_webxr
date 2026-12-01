@@ -1,376 +1,243 @@
+
 # Quest WebXR 机器人遥操作
 
-用 **Meta Quest 浏览器 + WebXR** 遥操作「量子 1 号 Pro（Quanta X1 Pro）」双臂机器人，
-替代官方的 Pico 4 Ultra Enterprise 方案。
+基于 **Meta Quest 浏览器 + WebXR** 的 **量子 1 号 Pro（Quanta X1 Pro）** 双臂机器人遥操作系统，用于替代官方 Pico 4 Ultra Enterprise 方案。无需在头显安装额外原生应用，通过浏览器即可完成双臂位姿映射、外设控制、三路实时图传与数据采集。
 
-```
-Quest 浏览器 (web/xr.html) ──HTTPS/WSS──► 你的电脑 (relay/serve.py) ──TCP :9200──► 机器人 (robot/bridge/) ──gRPC──► 双臂/夹爪/头/底盘
-    WebXR 手柄/头显                    TLS + 静态页 + 转发               500Hz 伺服 + 安全机制            SDK 直连
-         ▲ 相机画面 / 状态回传 ───────────────────────────────────────────────────────────────────────┘
-```
+## 核心特性
 
-> 为什么分三层：浏览器不能开裸 TCP（只能 WebSocket）；SDK 是 Linux 专用 wheel 且控制要 500Hz，
-> 所以控制程序必须跑在机器人本机，PC 只做转接。
+* **免安装沉浸式遥操作**：支持 Meta Quest 浏览器 WebXR（`immersive-ar` 透视 / `immersive-vr`），内置头显 HUD（航向带、地平线、双臂状态、升降标尺与三路相机画面）。
+* **位置式末端控制**：手部相对位移与旋转直接映射至机械臂末端，带死区过滤、断帧基准保护与速率平滑限制；机器人端 `500 Hz` 独立伺服刷新。
+* **全子系统支持**：覆盖双臂、夹爪、头部云台（支持头显追踪或手柄摇杆双模式）、升降台及底盘运动控制。
+* **PC 网页控制台**：提供机器人实时状态监控、键盘辅助微调及数据采集管理界面。
+* **多模态数据采集**：联动机器人端官方录制服务输出标准 MCAP 数据包，并同步记录前端控制指令序列。
+
+## 系统组成
+
+系统由运行在三个节点上的组件协同工作：
+
+1. **机器人端（`robot/bridge/`）**：运行在机器人本机（Ubuntu / Python 3.12），通过 `x2robot` SDK（gRPC）高频驱动双臂与外设，并编码回传三路相机视频流（H.264 / fMP4）。
+2. **PC 中继与控制台（`relay/serve.py` & `web/`）**：提供 HTTPS/WSS 静态托管、WebSocket 到机器人 TCP `:9200` 的协议转发、自动自签证书签发以及 PC 后台管理页面。
+3. **头显端（`web/xr.html`）**：运行在 Quest 浏览器中，采集手柄/头显位姿并渲染实时视频与 HUD。
 
 ---
 
-## 1. 新电脑环境配置（一次性）
+## 环境准备
 
-### 1.1 软件
+### 1. PC 端要求
 
-| 项 | 要求 |
-|---|---|
-| 系统 | Windows 10/11（本指南按 Windows 写；Linux/Mac 同理） |
-| Python | 3.10+（安装时勾选 **Add Python to PATH**） |
-| 浏览器 | Quest 自带浏览器（头显）；Chrome / Edge（PC 控制台） |
-| SSH | Windows 10+ 自带 OpenSSH 客户端（`ssh` / `scp`） |
+* **操作系统**：Windows 10/11、Linux 或 macOS
+* **Python**：3.10 及以上
+* **浏览器**：Meta Quest 自带浏览器（头显端）；Chrome / Edge（PC 控制台）
 
 在项目根目录安装依赖：
 
-```powershell
-cd E:\project\XSquareRobot\quest_webxr
-python -m pip install -r requirements.txt
-```
-
-`requirements.txt` 里三件东西各自负责：
-
-- `aiohttp`：PC 中继（HTTPS + WebSocket + TCP 转发）；
-- `cryptography`：中继**自动签发自签证书**（第一次运行、或 PC IP 变了时必需）；
-- `paramiko`：`tools/put.py`、`tools/ssh_run.py`、数采 tar 的 SFTP 下载。
-
-### 1.2 网络
+```bash
+pip install -r requirements.txt
 
 ```
-头显 ──Wi-Fi──► PC ──网线──► 机器人
-        (同一局域网)   (直连)
-```
 
-1. **PC 有线网卡**设为静态 IP，与机器人同网段：
-   - IP `192.168.127.100`
-   - 子网掩码 `255.255.255.0`
-   - 网关留空
+> 依赖包含 `aiohttp`（HTTPS/WebSocket 服务）、`cryptography`（自动签发本地 TLS 证书）及 `paramiko`（远程文件传输与数采包拉取）。
 
-   > 机器人有线 IP 以现场为准：本项目当前是 `192.168.127.10`，旧环境可能是
-   > `192.168.10.1`。下面所有命令里的 `192.168.127.10` 按实际地址替换。
-2. **PC Wi-Fi** 连到头显所在的局域网（例如 `192.168.40.x`），记下 PC 的 Wi-Fi IP
-   （中继启动时会自动探测并打印，见 §4）。
-3. 验证（PowerShell）：
+### 2. 网络配置
 
-```powershell
-ping 192.168.127.10
-Test-NetConnection 192.168.127.10 -Port 22     # 机器人 SSH
-```
+推荐采用「**PC 网线直连机器人 + PC 与头显接入同一 Wi-Fi**」拓扑：
 
-4. **Windows 防火墙放行 TCP 8080（入站）**：首次运行 `python relay\serve.py` 时如果弹出
-   “是否允许 Python 访问网络”，两个网络都勾选；或者手动在
-   “Windows Defender 防火墙 → 高级设置 → 入站规则” 新建 TCP 8080。
+* **有线网卡（直连机器人）**：配置静态 IP `192.168.127.100`，子网掩码 `255.255.255.0`，网关留空（默认机器人有线 IP 为 `192.168.127.10`；若纯无线连接可改用机器人 Wi-Fi IP `192.168.40.10`）。
+* **防火墙**：首次启动中继服务时，请允许 Python 访问局域网，或手动放行 **TCP 8080** 入站端口。
 
-### 1.3 机器人端（通常已装好，确认即可）
+### 3. 机器人端环境（默认已预装）
 
-| 项 | 值 |
-|---|---|
-| SSH | `ssh xr@192.168.127.10`，密码 `123` |
-| SDK | `/home/xr/x2sdk/lib112b`（x2robot **1.1.2**） |
-| 项目目录 | `/home/xr/quest_webxr` |
-
-```powershell
-ssh xr@192.168.127.10 "ls /home/xr/x2sdk/lib112b | head; ls /home/xr/quest_webxr"
-```
-
-> 机器人 Wi-Fi 地址是 `192.168.40.10`（或 `.34`）。没有网线时把下面所有
-> `--tcp-target 192.168.127.10:9200` 换成 `192.168.40.10:9200` 即可，但延迟会高一些。
+* **SSH 登录**：`ssh xr@192.168.127.10`（密码 `123`）
+* **SDK 路径**：`/home/xr/x2sdk/lib112b`（`x2robot` v1.1.2）
+* **部署目录**：`/home/xr/quest_webxr`
 
 ---
 
-## 2. 部署 / 更新机器人端代码
+## 快速开始
 
-**只在第一次部署或代码更新时做**，日常启动跳到 §3。
+### 步骤 1：部署或更新机器人端代码（仅首次或更新时）
 
-```powershell
-cd E:\project\XSquareRobot\quest_webxr
-scp -r robot scripts xr@192.168.127.10:/home/xr/quest_webxr/
-```
-
-没有 `scp` 时（或想逐文件校验 md5），用仓库自带工具：
-
-```powershell
-python tools\put.py robot\bridge\config.py /home/xr/quest_webxr/robot/bridge/config.py --host 192.168.127.10
-python tools\ssh_run.py --host 192.168.127.10 --cmd "ls /home/xr/quest_webxr"
-```
-
----
-
-## 3. 启动机器人桥接（每次机器人上电后）
-
-PowerShell 里 SSH 进机器人：
-
-```powershell
-ssh xr@192.168.127.10
-# 密码：123
-```
-
-然后在机器人上执行：
+在项目根目录执行：
 
 ```bash
-cd /home/xr/quest_webxr
-pkill -f '^python3 -u -m robot\.bridge\.main' 2>/dev/null
-setsid nohup env PYTHONPATH=/home/xr/x2sdk/lib112b \
-    python3 -u -m robot.bridge.main --tcp 9200 --status-hz 1 >> bridge.log 2>&1 < /dev/null &
-sleep 5; tail -30 bridge.log
+scp -r robot scripts xr@192.168.127.10:/home/xr/quest_webxr/
+
 ```
 
-也可以不离开 PowerShell，一条命令搞定：
+如需逐文件校验上传，可使用内置工具：
 
-```powershell
+```bash
+python tools/put.py robot/bridge/config.py /home/xr/quest_webxr/robot/bridge/config.py --host 192.168.127.10
+
+```
+
+### 步骤 2：启动机器人端桥接服务
+
+每次机器人上电后，通过 SSH 启动后台桥接进程：
+
+```bash
 ssh xr@192.168.127.10 "cd /home/xr/quest_webxr && pkill -f '^python3 -u -m robot\.bridge\.main' 2>/dev/null; setsid nohup env PYTHONPATH=/home/xr/x2sdk/lib112b python3 -u -m robot.bridge.main --tcp 9200 --status-hz 1 >> bridge.log 2>&1 < /dev/null & echo bridge-started"
-```
-
-**启动成功的标志**（`bridge.log` 里应能看到）：
 
 ```
-work_mode  SDK : True
-manip_mode END : True
-  [cam] 可用相机: left, head, right
-  [cam] head 编码器: ...
-[TCP] 监听 :9200  (JSON 行: grab/delta/...)
-  5.2s | [STALE] servo= 49xHz  dp L=0 R=0 mm ... fail L=0 R=0
-```
 
-- `[STALE]` 表示当前没有控制输入（看门狗把手臂保持住），**页面接管后会消失**，属正常。
-- 常用参数：`--no-cam` 关视频、`--no-home` 退出时不回位、`--grip-rate 0` 关夹爪限速。
-- **停止桥接**：`pkill -f '^python3 -u -m robot\.bridge\.main'`（默认退出时把双臂回位 1.5s）。
-- 桥接启动即把机器人切到 **SDK 模式 + END_POSE**，并把双臂保持在当前位置。
-  想切回官方模式，只能用机器人官方 WebUI / AI-X（SDK 接口切不回去）。
+查看日志确认状态正常（出现 `work_mode SDK : True`、`manip_mode END : True` 及 `[TCP] 监听 :9200` 即表示就绪；未接管前显示 `[STALE]` 属正常看门狗保持状态）：
 
----
-
-## 4. 启动 PC 中继（每次）
-
-在 **新开的 PowerShell** 里（保持这个终端不要关）：
-
-```powershell
-cd E:\project\XSquareRobot\quest_webxr
-python relay\serve.py --port 8080 --tcp-target 192.168.127.10:9200
-```
-
-终端会直接打印**两个由本机 IP 生成的可访问网址**：
+```bash
+ssh xr@192.168.127.10 "tail -n 30 /home/xr/quest_webxr/bridge.log"
 
 ```
-[serve] https://0.0.0.0:8080
+
+常用启动参数：
+
+* `--no-cam`：禁用相机推流以降低带宽占用
+* `--no-home`：进程退出时不自动执行双臂回位
+* `--grip-rate 0`：关闭夹爪平滑限速
+* **停止服务**：`pkill -f '^python3 -u -m robot\.bridge\.main'`
+
+> **模式说明**：桥接启动后会自动将机器人切换为 `SDK` 模式与 `END_POSE` 控制模式。如需切回官方遥控模式，请通过机器人官方 WebUI 或 AI-X 界面切换。
+
+### 步骤 3：启动 PC 中继服务
+
+在 PC 终端进入项目根目录运行：
+
+```bash
+python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200
+
+```
+
+启动后终端将输出当前局域网访问地址：
+
+```text
+[serve] [https://0.0.0.0:8080](https://0.0.0.0:8080)
 [serve] 控制目标 -> tcp 192.168.127.10:9200
-[serve] VR 头显:    https://192.168.40.36:8080/xr
-[serve] PC 控制台:  https://192.168.40.36:8080/console
-```
-
-- `192.168.40.36` 是**自动探测**的本机 IP（路由到机器人那块网卡）。PC 有多网卡、
-  探测结果不是头显能访问的那个 IP 时，手动指定并重签证书：
-
-```powershell
-python relay\serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip 192.168.40.36 --force-cert
-```
-
-- 服务只监听 **TLS**，必须用 `https://`（`http://` 会握手失败）。
-- 首次访问会提示证书不受信任 → “高级 → 继续前往”。
-- 自检：`curl -k https://127.0.0.1:8080/stats`，应返回 `"tcp_connected": true`。
-- **关掉这个终端 = 停止中继**；要后台跑可以用任务计划、`start` 或单独开一个窗口。
-
----
-
-## 5. 进入 VR 控制界面（头显）
-
-1. 戴上 Quest，打开浏览器。
-2. 输入终端打印的 **VR 头显** 网址，例如 `https://192.168.40.36:8080/xr`。
-3. 首次访问：接受自签证书（高级 → 继续前往）。
-4. 点 **进入 VR**。
-5. 进入后应看到：头部相机画面 + 左右小窗、HUD（航向带 / 地平线 / 双臂数据 / 升降台 / 底部状态）。
-6. **长按 X 接管**（约 1 秒）→ 机械臂 zero→safe，头部左右回正；之后**按住握持**才跟手。
-
-**USB 备选（不依赖 Wi-Fi）**：
-
-```powershell
-cd E:\project\XSquareRobot\quest_webxr
-.\start_tunnel.ps1          # adb reverse，需要 USB 调试已授权
-```
-
-然后在头显里打开 `http://localhost:8080/xr`（中继仍然要先在 PC 上启动）。
-
-> `start_tunnel.ps1` 里的 `$adb` 路径是作者机器上的
-> `E:\project\tools\platform-tools\adb.exe`，换电脑时改成自己的 adb 路径。
-
-**桌面预览（没有头显时）**：同一个网址，点“桌面预览”，用 WASD / R F 移动虚拟手，
-走的是和 VR 完全相同的位置模式通道。
-
----
-
-## 6. 进入 PC 后台界面（控制台）
-
-浏览器打开终端打印的 **PC 控制台** 网址，例如 `https://192.168.40.36:8080/console`
-（直接访问 `/` 会 302 到 `/console`）。
-
-左侧工具栏切换 3 个工作区：
-
-| 工作区 | 内容 |
-|---|---|
-| ① 状态 / 数采 | 双臂状态、设备连接、**回零位 / 安全位 / 急停**、进入数采、头部控制模式（头显 / 手柄）、三路实时画面、指令失败率与帧率 |
-| ② 机器人控制 | **底盘 / 左臂 / 右臂 / 升降台 / 头部** 五个独立按钮切换；键盘控制见 §7.2 |
-| ③ 数采设置 | 项目名、副本保存路径（可留空）、分辨率、码率、相机帧率；已录制列表 + 删除 |
-
-- 头部控制模式会实时同步到头显：头显模式锁住摇杆，手柄模式锁住头显。
-- 控制台的“急停”是软急停（`stop`）：双臂保持当前位置，不退出桥接进程。
-- 控制台和头显**同时只能有一端控制机械臂**，建议同一时间只用一个。
-
----
-
-## 7. 全部键位
-
-### 7.1 VR 手柄
-
-> 长按 = 按住约 **1.0s**；短按 = 小于 **0.35s**。
-> **X** 在左手柄面板，**A / B** 在右手柄面板。
-
-| 输入 | 功能 |
-|---|---|
-| **握持 Grip（按住）** | 离合：按住 = 机械臂跟手；松开 = 原地锁定（仅接管态有效） |
-| **扳机 Trigger** | 夹爪 0~1.5；只在“锁定（松开握持）”时发指令，重新锁定后要先动一下扳机才接管；默认不扣 = 张开（方向反了改 `GRIP_INVERT`） |
-| **左摇杆** | 底盘：上推前进 / 下推后退 / 左右转向（随时可用，死区 0.25） |
-| **右摇杆 Y** | 升降台：上推升 / 下推降（0.12 m/s，随时可用） |
-| **头显转动** | 头部云台（头显模式；弧度，左右限 ±1.12，俯仰 −0.06~0.90） |
-| **左手 Y + 右摇杆** | 头部云台（手柄模式，由 PC 控制台切换） |
-| **长按 X**（待机） | 接管：zero → safe，进入接管态；**头部左右回正** |
-| **短按 X**（接管 / 暂停态） | 暂停 ↔ 恢复（暂停时离合无效） |
-| **长按 X**（接管 / 暂停态） | 回零位（reset）+ 退出接管；头部保持可动，回零完成后左右回中 |
-| **长按 A+B**（右手） | to_safe（回安全位形）；保持接管态、不碰头部；**需先松开握持**——离合按住时会忽略 |
-| **长按 A**（右手面板上键） | 开始 / 结束录制（**停止有延迟，见 §8**） |
-| **长按 B**（右手面板下键） | 丢弃本轮录制（同样要等停止流程） |
-
-调试用 URL 参数：
-
-- `?raw=1`：画面上显示手柄原始按钮/摇杆读数（排查按键索引）；
-- `?yaw=<度>`：绕竖直轴旋转操作者朝向（站位和机器人不同向时用）。
-
-### 7.2 PC 控制台键盘
-
-先用左侧按钮选部位（**底盘 / 左臂 / 右臂 / 升降台 / 头部**），
-点一下页面获得键盘焦点，**按住持续运动、松开即停**；按住 **Shift** = 慢速（0.35×）。
-
-| 部位 | 按键 |
-|---|---|
-| 底盘 | `W` / `S` 前进 / 后退，`A` / `D` 左转 / 右转 |
-| 升降台 | `W` / `S` 上升 / 下降 |
-| 头部 | `W` / `S` 抬头 / 低头，`A` / `D` 左转 / 右转 |
-| 左臂 / 右臂 | `W` / `S` 前后 X，`A` / `D` 左右 Y，`Q` / `E` 上下 Z，`R` / `F` 俯仰 Rx，`T` / `G` 偏航 Ry，`Y` / `H` 翻滚 Rz，`Z` 夹爪开，`X` 夹爪合 |
-
----
-
-## 8. 录制（数采）与「停止延迟」⚠️
-
-**开始**：头显长按 A，或控制台点「进入数采」。
-relay 会做两件事：起机器人常驻 `/recorder` 的官方录包（MCAP tar），
-同时把页面下发的控制指令写进 `commands.jsonl`。
-
-**停止**：头显长按 A（或控制台点「停止数采」）。
-
-> **停止不是瞬时的，必须等分片/文件写完。**
->
-> relay 收到停止后：
-> 1. 先给机器人发 `STOP_RECORD`；
-> 2. 然后**等官方 recorder 把这一包的 tar 写完**——反复检查 tar 大小是否达到
->    json 里的 `file_size` 且 0.3s 内不再增长，**最长等 60s**；
-> 3. 如果控制台里填了「副本保存路径」，还要 SFTP 把 `episode.tar` 拉到 PC（更久）；
-> 4. 写 `meta.json`，广播“数采结束”。
->
-> 在这期间：**头显 HUD 的 REC 不会立刻消失、控制台按钮仍显示“停止数采”**。
-> 请耐心等到 REC 消失 / 控制台提示结束，**不要关桥接、拔网线、关 relay 终端**，
-> 否则这一包可能不完整。
-
-- **丢弃本轮（长按 B）**同样要先走一遍停止流程，然后才删包，也要等。
-- 原始包在机器人：`/home/xr/bagfiles/bags_local/<项目>_<时间戳>.tar`
-  （tar 内是 `metadata.yaml` + `*.mcap.zstd`）。
-- PC 副本（填了副本路径才有）：`<副本路径>/<项目>/<时间戳>/`
-  下有 `episode.tar`、`episode.json`、`commands.jsonl`、`meta.json`。
-- 体积：**3 秒约 33MB**（原生相机/深度/点云都录）。长期采集要定期清理机器人磁盘。
-
----
-
-## 9. 目录结构
+[serve] VR 头显:    https://<PC_IP>:8080/xr
+[serve] PC 控制台:  https://<PC_IP>:8080/console
 
 ```
+
+* 若 PC 存在多张网卡导致自动探测的 IP 非头显所在网段，可手动指定并重新生成证书：
+```bash
+python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip <PC_IP> --force-cert
+
+```
+
+
+* 服务强制使用 TLS，首次在浏览器打开时请点击 **“高级 → 继续前往”** 信任自签证书。
+
+### 步骤 4：进入控制界面
+
+* **Quest 头显端**：在 Quest 浏览器访问 `https://<PC_IP>:8080/xr`，点击 **「进入 VR」**，随后**长按左手 X 键约 1 秒**即可进入接管状态。
+* *USB 有线调试备选*：若现场 Wi-Fi 干扰严重，可编辑并运行 `start_tunnel.ps1`（将脚本内 `adb` 路径改为本机实际路径），通过 `adb reverse` 转发端口后在头显访问 `http://localhost:8080/xr`。
+* *无头显桌面调试*：在 PC 浏览器打开 `/xr` 并点击 **「桌面预览」**，可通过 `W/S/A/D/R/F` 模拟虚拟手部输入。
+
+
+* **PC 控制台**：浏览器访问 `https://<PC_IP>:8080/console`，可在 **「状态 / 数采」**、**「机器人控制」** 与 **「数采设置」** 三个工作区之间切换。
+
+---
+
+## 操作键位说明
+
+### 1. Quest 手柄键位
+
+> **长按** = 持续按住 ≥ `1.0 s`；**短按** = 按下时间 < `0.35 s`。
+
+| 按键 / 输入 | 所属手 | 功能说明 |
+| --- | --- | --- |
+| **握持（Grip）** | 左 / 右 | **使能离合**：按住解锁（机械臂跟随手部运动），松开锁定（原地保持）；仅在「接管」态生效 |
+| **扳机（Trigger）** | 左 / 右 | **夹爪控制**（`0 ~ 1.5`）：仅在松开握持（锁定态）时下发，重新锁定后需再次扣动才接管；默认松开为张开 |
+| **左摇杆** | 左手 | **底盘移动**：前后推控制线速度，左右推控制转向角速度（随时可用，死区 `0.25`） |
+| **右摇杆 Y 轴** | 右手 | **升降台**：上推上升、下推下降（`0.12 m/s`，随时可用） |
+| **头显转动 / 左手 Y + 右摇杆** | — | **头部云台**：默认跟随头显姿态；在 PC 控制台切为「手柄模式」后，按住左手 `Y` 键配合右摇杆调节 |
+| **长按 X**（待机态） | 左手 | **进入接管**：双臂从零位平滑移动至安全位形（`safe`），头部左右回正 |
+| **短按 X**（接管/暂停态） | 左手 | **暂停 / 恢复**：切换暂停状态（暂停期间握持离合失效） |
+| **长按 X**（接管/暂停态） | 左手 | **回零并退出**：双臂回零位（`reset`）并退出接管；回零完成后头部左右自动回中 |
+| **长按 A + B** | 右手 | **回安全位（`to_safe`）**：双臂回安全位形并保持接管态，不重置头部（**需先松开握持**） |
+| **长按 A** | 右手 | **开始 / 结束录制**：触发或停止数据采集 |
+| **长按 B** | 右手 | **丢弃录制**：终止并删除本轮正在采集的数据包 |
+
+**URL 调试参数**：
+
+* `?raw=1`：在 HUD 上叠加显示手柄原始按钮与摇杆数值，用于排查键位映射。
+* `?yaw=<角度>`：绕竖直轴旋转操作坐标系（适用于操作员站位与机器人朝向不一致的场景）。
+
+### 2. PC 控制台键盘控制
+
+在控制台左侧切换到 **「机器人控制」**，点击选中对应部位并保持页面聚焦（按住 `Shift` 可切换为 `0.35×` 慢速模式）：
+
+| 控制部位 | 按键映射 |
+| --- | --- |
+| **底盘** | `W`/`S` 前进/后退，`A`/`D` 左转/右转 |
+| **升降台** | `W`/`S` 上升/下降 |
+| **头部** | `W`/`S` 抬头/低头，`A`/`D` 左转/右转 |
+| **左臂 / 右臂** | `W`/`S` 前后（X），`A`/`D` 左右（Y），`Q`/`E` 上下（Z），`R`/`F` 俯仰（Rx），`T`/`G` 偏航（Ry），`Y`/`H` 翻滚（Rz），`Z`/`X` 夹爪开/合 |
+
+---
+
+## 数据采集与存储
+
+在头显端**长按 A 键**或控制台点击 **「进入数采」** 即可开始录制，系统会同时启动机器人端 `/recorder` 录制完整传感器数据（MCAP）并记录前端控制指令：
+
+* **存储路径**：
+* 机器人原始包：`/home/xr/bagfiles/bags_local/<项目名>_<时间戳>.tar`（内含 `metadata.yaml` 与 `*.mcap.zstd`）。
+* PC 端副本（需在「数采设置」中配置保存路径）：`<副本路径>/<项目名>/<时间戳>/`，包含 `episode.tar`、`episode.json`、`commands.jsonl` 与 `meta.json`。
+
+
+* **停止录制注意事项**：触发停止或丢弃录制后，中继服务会等待机器人端将 `.tar` 文件完整落盘（最长等待 `60 s`），若配置了 PC 副本还会自动通过 SFTP 拉取文件。在此期间 HUD 上的 `REC` 标识不会立即消失，**请勿强行关闭中继终端或断开网络**，以免数据包损坏。
+
+---
+
+## 目录结构
+
+```text
 quest_webxr/
 ├── web/
-│   ├── console.html        # PC 控制台（状态/数采 · 键盘控制 · 数采设置）
-│   └── xr.html             # 头显里跑的 WebXR 页面（单文件，无构建）
+│   ├── xr.html             # Quest WebXR 遥操作与 HUD 前端（单文件免构建）
+│   └── console.html        # PC 后台监控、键盘控制与数采管理界面
 ├── relay/
-│   ├── serve.py            # PC 端中继：HTTPS + WebSocket + TCP 转发
-│   └── rosbag.py           # 官方 /recorder 录包（rosbridge + SFTP）
+│   ├── serve.py            # PC 中继服务（HTTPS / WSS / TCP 转发）
+│   └── rosbag.py           # 机器人端录包控制与 SFTP 同步模块
 ├── robot/
-│   ├── bridge/             # 伺服桥接（500Hz 下发 set_end_pose）
-│   ├── poses.py            # 命名位形（zero / safe，唯一真相源）
-│   └── joint_move.py       # 关节空间平滑移动（库 + CLI）
-├── scripts/                # 运维脚本：goto_pose / to_safe / read_state
-├── tests/                  # 无头验证台（假机器人 + 假 WebXR 驱动真实页面）
-├── tools/                  # 运维/诊断小工具（SFTP、SSH、TCP 状态、CDP 等）
-├── docs/                   # 全部文档（见下）
-├── certs/                  # 自签证书（自动生成）
-├── start_tunnel.ps1        # adb reverse：头显走 USB 隧道（绕开 Wi-Fi）
-└── requirements.txt
+│   ├── bridge/             # 机器人端 500Hz 伺服桥接与多路视频推流
+│   ├── poses.py            # 命名关节位形定义（zero / safe）
+│   └── joint_move.py       # 关节空间 smoothstep 插值运动库
+├── scripts/                # 机器人端运维脚本（状态读取 / 回安全位 / 回零）
+├── tools/                  # 远程部署、SSH 执行与诊断工具集
+├── tests/                  # 无头仿真与渲染验证测试台
+├── docs/                   # 架构演进、接口标定与交接文档
+├── start_tunnel.ps1        # Quest USB adb 端口转发辅助脚本
+└── requirements.txt        # PC 端 Python 依赖
+
 ```
 
----
+## 机器人端常用运维脚本
 
-## 10. 运维脚本（在机器人上跑）
-
-语义约定：**reset 永远指回零位（zero）**，**to_safe 指回安全位形（safe）**。
+以下脚本需在机器人本机 `/home/xr/quest_webxr` 目录下运行（需先停止占用的控制客户端）：
 
 ```bash
-python3 scripts/read_state.py               # 只读状态：关节 / 末端位 / 电量
-python3 scripts/goto_pose.py safe           # to_safe：去安全位形
-python3 scripts/goto_pose.py zero           # reset：回零位
-python3 scripts/to_safe.py                  # 等价于 goto_pose safe
-python3 scripts/goto_pose.py zero --dry-run # 先看规划，不动
+PYTHONPATH=/home/xr/x2sdk/lib112b python3 scripts/read_state.py               # 查看关节角、末端位姿与状态
+PYTHONPATH=/home/xr/x2sdk/lib112b python3 scripts/goto_pose.py safe           # 平滑移动至安全位形
+PYTHONPATH=/home/xr/x2sdk/lib112b python3 scripts/goto_pose.py zero           # 平滑回零位
+PYTHONPATH=/home/xr/x2sdk/lib112b python3 scripts/goto_pose.py zero --dry-run # 仅预览运动规划轨迹
+
 ```
 
-位形定义在 `robot/poses.py`（`zero` / `safe`），所有「去某位形」的代码共用它。
-
 ---
 
-## 11. 常见问题
+## 安全规范与常见问题
 
-| 现象 | 排查 |
-|---|---|
-| 头显/控制台打不开页面 | PC 防火墙放行 8080；确认头显能 ping 通 PC 的 Wi-Fi IP；地址必须是 `https://` |
-| 证书告警 | “高级 → 继续前往”；PC IP 变了就 `--cert-ip <新IP> --force-cert` 重签 |
-| 页面能开但没画面 | `curl -k https://127.0.0.1:8080/stats` 看 `tcp_connected`；桥接日志看 `[cam]`；页面 diag 看 `cam.lag/q` |
-| 连不上机器人 | `ping 192.168.127.10`；`Test-NetConnection 192.168.127.10 -Port 9200`；机器人上 `ss -ltn \| grep 9200` |
-| 手柄没反应 | 是否已长按 X 接管；是否按住握持；用 `?raw=1` 看按钮索引 |
-| A+B 不回安全位 | 先**松开握持**再长按 A+B（离合按住时会被忽略） |
-| 桥接拒绝 to_safe/reset | 机器人日志出现 `[to_safe] 忽略: 位形动作进行中` = 上一次回位还没做完，等它结束 |
-| 录制停不下来/一直显示 REC | 正常：在等 tar 写完（最长 60s），见 §8；不要关终端 |
-| 机器人 SDK 模式切不回 | 只能用官方 WebUI / AI-X；SDK 接口不支持 |
-| 视频延迟 | 已调过：分片 50ms + 浏览器播放策略，稳态约 0.2s；diag 的 `lag` 应 ≤0.18 |
+### 安全须知
 
----
+1. **保持安全距离**：进入接管模式后，人员应与机械臂保持至少一臂以上距离，并确保物理急停开关触手可及。
+2. **先断流再复位**：执行机器人端复位或手动运行 `goto_pose.py` 前，请先在网页端退出接管或断开 `relay/serve.py`，防止残留控制帧在复位后拉动机械臂。
+3. **软急停与硬急停**：PC 控制台的「急停」按钮为软件位置保持（不退出桥接进程）；若触发底层硬件限位锁定（如 `PosLimitUnrecoverable`），需通过机器人官方 WebUI 执行回零恢复。
+4. **控制权互斥**：避免同时使用 Quest 头显与 PC 控制台的键盘微调功能控制同一机械臂。
 
-## 12. 安全提醒
+### 常见排查
 
-- 进入遥操作后，**人离机械臂至少一臂距离**，急停随手可及。
-- 松开握持 = 锁定（机械臂原地保持），按住握持 = 解锁（跟手）。
-- 桥接退出默认会把机械臂**回位**；`--no-home` 可关闭。
-- **复位 / 回零前先断开 relay**，避免页面继续发 `delta` 把手臂带走。
-- 官方急停（`emergency_stop`）未接入 UI；控制台“急停”是软急停（保持位置、不退出进程）。
-- 软复位无效的 `PositionTrackingLost` / `PosLimitUnrecoverable`，只能走官方 WebUI 回零。
-- 录制停止要等文件写完（§8）；采集期间注意机器人磁盘空间。
-
----
-
-## 13. 文档（都在 `docs/`）
-
-| 文档 | 内容 |
-|---|---|
-| [HANDOVER.md](docs/HANDOVER.md) | **交接文档**：现状、拓扑、启动/部署、语义、视频链路、坑与排障 |
-| [MIGRATION.md](docs/MIGRATION.md) | **总梳理**：背景、四代架构演进、当前架构、关键结论、Runbook |
-| [PROJECT.md](docs/PROJECT.md) | 技术细节：标定数据、坐标系、事故、三代控制、WebXR 层、工具清单 |
-| [ENDPOSE.md](docs/ENDPOSE.md) | `set_end_pose` 语义、频率门槛、0.7mm 死区、位置式控制 |
-| [OFFICIAL_VR_UI.md](docs/OFFICIAL_VR_UI.md) | 官方 Pico 界面 / 键位 / 链路 / 带宽调研 |
-| [guide.html](docs/guide.html) | 零基础代码 + 理论指导书（数学 → 机械臂 → 代码逐段） |
-| [guide_architecture.html](docs/guide_architecture.html) | **按文件读代码**：目录 → 文件 → 函数，架构逐文件导读 |
-| [archive/](docs/archive/) | 历史：rosbridge 控制尝试、视觉 rosbridge 路线（均已废弃） |
+| 现象 | 排查方式 |
+| --- | --- |
+| **浏览器无法打开页面** | 确认访问协议为 `https://`，检查 PC 防火墙是否放行 `8080` 端口，确保头显与 PC 处于同一局域网。 |
+| **进入 VR 后无相机画面** | 访问 `https://127.0.0.1:8080/stats` 检查 `tcp_connected` 是否为 `true`；查看机器人 `bridge.log` 中的 `[cam]` 初始化输出。 |
+| **手柄按键或握持无响应** | 确认已长按左手 `X` 键进入「接管」态；可在 URL 后拼接 `?raw=1` 查看实时原始按键读数。 |
+| **长按 `A+B` 无法回安全位** | 需先松开左右手的握持键（离合处于按住状态时系统会主动忽略 `A+B` 指令）。 |
+| **结束录制后长时间显示 `REC**` | 属于正常落盘等待（最大 `60 s`），若开启了 PC 副本同步还需等待网络传输完成，请勿提前中断服务。 |
