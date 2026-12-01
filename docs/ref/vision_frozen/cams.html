@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>X2 视觉 · HUD</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:#000; overflow:hidden;
+               font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+
+  /* 头部相机: 满屏铺底 */
+  #bg { position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
+        display:block; z-index:1; }
+
+  /* 暗角: 亮场景下让细白线仍可读 */
+  #vignette { position:fixed; inset:0; z-index:2; pointer-events:none;
+              background:
+                radial-gradient(ellipse 78% 72% at 50% 50%,
+                  rgba(0,0,0,0) 38%, rgba(0,0,0,0.40) 100%),
+                linear-gradient(to bottom,
+                  rgba(0,0,0,0.32) 0%, rgba(0,0,0,0) 14%,
+                  rgba(0,0,0,0) 86%, rgba(0,0,0,0.36) 100%); }
+
+  /* 两个 PiP + 下方机械臂锁定状态 */
+  .pip { position:fixed; z-index:4; width:21vw; max-width:320px;
+         display:flex; flex-direction:column;
+         border:1px solid rgba(255,255,255,0.5);
+         box-shadow:0 0 0 1px rgba(0,0,0,.55), 0 6px 22px rgba(0,0,0,.45);
+         background:#000; }
+  .pip .frame { position:relative; aspect-ratio:4/3; overflow:hidden; }
+  .pip canvas { width:100%; height:100%; object-fit:cover; display:block; }
+  .pip .tag { position:absolute; top:4px; left:6px; font-size:10px;
+              letter-spacing:.14em; color:rgba(255,255,255,.92);
+              font-family: ui-monospace, monospace; text-shadow:0 0 4px #000; }
+  .pip .meta { position:absolute; top:4px; right:6px; font-size:9px;
+               color:rgba(255,255,255,.62); font-family: ui-monospace, monospace;
+               text-shadow:0 0 4px #000; }
+
+  /* 锁定状态条 */
+  .pip .state { display:flex; align-items:center; justify-content:space-between;
+                padding:4px 7px; border-top:1px solid rgba(255,255,255,0.28);
+                background:rgba(0,0,0,0.55);
+                font-family: ui-monospace, monospace; font-size:10.5px;
+                letter-spacing:.1em; }
+  .pip .state .dot { width:6px; height:6px; border-radius:50%; margin-right:6px;
+                     background:#8b96a5; flex:0 0 auto; }
+  .pip .state .who { color:rgba(255,255,255,.55); }
+  .pip .state .txt { margin-left:auto; }
+  .pip.locked   .state .dot { background:#3fb950; box-shadow:0 0 6px #3fb950aa; }
+  .pip.locked   .state .txt { color:#3fb950; }
+  .pip.unlocked .state .dot { background:#d29922; box-shadow:0 0 6px #d29922aa; }
+  .pip.unlocked .state .txt { color:#d29922; }
+  .pip.unknown  .state .txt { color:#8b96a5; }
+
+  #pip-left  { top:14px; left:14px; }
+  #pip-right { top:14px; right:14px; }
+
+  /* 右下极小控件, 平时半透明 */
+  #bar { position:fixed; z-index:6; right:14px; bottom:14px; display:flex; gap:6px;
+         opacity:.28; transition:opacity .2s; }
+  #bar:hover { opacity:1; }
+  #bar button { background:rgba(0,0,0,.5); color:rgba(255,255,255,.85);
+                border:1px solid rgba(255,255,255,.3); border-radius:5px;
+                padding:4px 9px; font-size:10.5px; cursor:pointer;
+                font-family: ui-monospace, monospace; }
+  #bar button:hover { background:rgba(255,255,255,.15); }
+
+  /* 左下角极小状态 */
+  #status { position:fixed; z-index:4; left:14px; bottom:14px;
+            font-family: ui-monospace, monospace; font-size:10px;
+            color:rgba(255,255,255,.45); letter-spacing:.1em; }
+
+  #diag { position:fixed; left:-9999px; }
+  /* 诊断面板: ?debug=1 显示 */
+  #dbg { position:fixed; z-index:8; left:14px; top:50%; transform:translateY(-50%);
+         background:rgba(0,0,0,.82); border:1px solid rgba(255,255,255,.22);
+         border-radius:8px; padding:9px 11px; display:none;
+         font-family: ui-monospace, monospace; font-size:10.5px; line-height:1.65;
+         color:#c9d1d9; white-space:pre; }
+  #dbg .hd { color:#8b96a5; }
+  #dbg .verdict { margin-top:6px; padding-top:6px; border-top:1px solid rgba(255,255,255,.18); }
+  #dbg .bad { color:#f85149; } #dbg .warn { color:#d29922; } #dbg .ok { color:#3fb950; }
+  #warn { position:fixed; z-index:6; left:50%; top:50%; transform:translate(-50%,-50%);
+          color:rgba(255,255,255,.8); font-size:12.5px; letter-spacing:.06em;
+          text-align:center; line-height:1.9; font-family: ui-monospace, monospace;
+          display:none; text-shadow:0 0 6px #000; }
+</style>
+</head>
+<body>
+<canvas id="bg" width="1280" height="720"></canvas>
+<div id="vignette"></div>
+
+<div class="pip unknown" id="pip-left">
+  <div class="frame">
+    <canvas width="640" height="480"></canvas>
+    <div class="tag">L-ARM</div>
+    <div class="meta" id="m-left">—</div>
+  </div>
+  <div class="state"><span class="dot"></span><span class="who">ARM</span><span class="txt" id="s-left">UNKNOWN</span></div>
+</div>
+
+<div class="pip unknown" id="pip-right">
+  <div class="frame">
+    <canvas width="640" height="480"></canvas>
+    <div class="tag">R-ARM</div>
+    <div class="meta" id="m-right">—</div>
+  </div>
+  <div class="state"><span class="dot"></span><span class="who">ARM</span><span class="txt" id="s-right">UNKNOWN</span></div>
+</div>
+
+<div id="status">—</div>
+<div id="dbg"></div>
+<div id="warn"></div>
+
+<div id="bar">
+  <button id="btnHome">返回</button>
+  <button id="btnFull">全屏</button>
+  <button id="btnPause">暂停</button>
+  <button id="btnMock">Mock</button>
+</div>
+
+<pre id="diag"></pre>
+
+<script type="module">
+import { RosBridgeClient, CameraStream, MockCameraSource } from "./camera_stream.js";
+import { Hud } from "./hud.js";
+
+const qs = new URLSearchParams(location.search);
+// 机器人地址优先级: ?host= > ?relay=1(PC 中继) > /robot.json > 默认
+const USE_RELAY = qs.get("relay") === "1";
+let HOST = qs.get("host") || "";
+let PORT = qs.get("port") || "";
+if (USE_RELAY) {
+  HOST = location.hostname;                  // 中继就跑在提供本页面的机器上
+  PORT = qs.get("relayport") || "8081";
+} else if (!HOST) {
+  try {
+    const cfg = await (await fetch("robot.json", { cache: "no-store" })).json();
+    HOST = cfg.host;
+    PORT = PORT || String(cfg.rosbridge_port || 9090);
+  } catch (e) {
+    HOST = "192.168.31.179";
+  }
+}
+PORT = PORT || "9090";
+
+// 帧率: ?head=30&arm=12  (默认头部 30 满帧, 两臂 12 省带宽)
+const FPS = {
+  head:  parseFloat(qs.get("head") || qs.get("fps") || "30"),
+  left:  parseFloat(qs.get("arm") || qs.get("fps") || "12"),
+  right: parseFloat(qs.get("arm") || qs.get("fps") || "12"),
+};
+const MOCK_FPS = parseFloat(qs.get("mockfps") || "30");
+// 自适应默认开启: 实际帧率远低于目标就自动降频 (?adaptive=0 可关)
+const ADAPTIVE = qs.get("adaptive") !== "0";
+const DEBUG = qs.get("debug") === "1";
+// 弱网优先: ?priority=head  -> 头部满帧, 两臂降到 2fps 保画面主导权
+if (qs.get("priority") === "head") {
+  FPS.left = Math.min(FPS.left, 2);
+  FPS.right = Math.min(FPS.right, 2);
+}
+const throttleOf = (key) => Math.max(0, Math.round(1000 / FPS[key]));
+
+const TOPIC = {
+  head:  "/camera_head_front/color/image_raw/compressed",
+  left:  "/camera1/usb_cam1/image_raw/image_compressed",
+  right: "/camera3/usb_cam3/image_raw/image_compressed",
+};
+
+const S = {
+  mock: qs.get("mock") === "1",
+  paused: false,
+  client: null,
+  streams: {},
+  hud: new Hud(document.body),
+  link: "INIT",
+  t0: performance.now(),
+  tele: { heading: 0, pitch: 0, roll: 0, speed: 0, lift: 0 },
+  lock: { left: "unknown", right: "unknown" },
+  badCount: { head: 0, left: 0, right: 0 },
+  goodCount: { head: 0, left: 0, right: 0 },
+  degraded: { head: 0, left: 0, right: 0 },
+  recovered: { head: 0, left: 0, right: 0 },
+  cap: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const bgCanvas = $("bg");
+const bgCtx = bgCanvas.getContext("2d");
+const pipCanvas = { left: $("pip-left").querySelector("canvas"), right: $("pip-right").querySelector("canvas") };
+const pipCtx = { left: pipCanvas.left.getContext("2d"), right: pipCanvas.right.getContext("2d") };
+
+function paint(ctx, canvas, src) {
+  const w = src.width || src.naturalWidth;
+  const h = src.height || src.naturalHeight;
+  if (!w || !h) return;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  ctx.drawImage(src, 0, 0);
+}
+const draw = {
+  head:  (bmp) => paint(bgCtx, bgCanvas, bmp),
+  left:  (bmp) => paint(pipCtx.left, pipCanvas.left, bmp),
+  right: (bmp) => paint(pipCtx.right, pipCanvas.right, bmp),
+};
+
+// ---------------------------------------------------------------- 锁定状态
+
+const LOCK_TEXT = { locked: "LOCKED", unlocked: "UNLOCKED", unknown: "UNKNOWN" };
+
+function setLock(side, state) {
+  if (S.lock[side] === state) return;
+  S.lock[side] = state;
+  const pip = $("pip-" + side);
+  pip.classList.remove("locked", "unlocked", "unknown");
+  pip.classList.add(state);
+  $("s-" + side).textContent = LOCK_TEXT[state];
+}
+
+// ---------------------------------------------------------------- 建流
+
+function showWarn(msg) {
+  const el = $("warn");
+  if (!msg) { el.style.display = "none"; return; }
+  el.style.display = "block";
+  el.innerHTML = msg;
+}
+
+function teardown() {
+  for (const k in S.streams) { try { S.streams[k].stop?.(); } catch (e) {} }
+  S.streams = {};
+}
+
+function build() {
+  teardown();
+  showWarn("");
+
+  if (S.mock) {
+    const specs = [
+      ["head", "HEAD", 1280, 720, 205, MOCK_FPS],
+      ["left", "L-ARM", 640, 480, 150, MOCK_FPS],
+      ["right", "R-ARM", 640, 480, 30, MOCK_FPS],
+    ];
+    for (const [key, label, w, h, hue, fps] of specs) {
+      const src = new MockCameraSource({ label, width: w, height: h, fps, hue });
+      src.onFrame((bmp) => draw[key](bmp));
+      src.start();
+      S.streams[key] = src;
+    }
+    S.link = "LOCAL";
+    return;
+  }
+
+  if (!S.client) {
+    S.client = new RosBridgeClient(`ws://${HOST}:${PORT}`, {
+      onStatus: (kind, url) => {
+        if (kind === "open") { S.link = "OK"; showWarn(""); }
+        else if (kind === "close") {
+          S.link = "DOWN";
+          showWarn(`LINK DOWN<br><span style="font-size:10.5px;opacity:.7">${url}</span>`);
+        }
+      },
+    });
+  }
+  S.link = "OK";
+  for (const key of ["head", "left", "right"]) {
+    // FPS<=0 表示不订阅该路, 用于把机器人端负载降到最低
+    if (!(FPS[key] > 0)) {
+      const pip = $("pip-" + key);
+      if (pip) {
+        const c = pip.querySelector("canvas");
+        if (c) {
+          const ctx = c.getContext("2d");
+          ctx.fillStyle = "#0f1218";
+          ctx.fillRect(0, 0, c.width, c.height);
+        }
+        const meta = $("m-" + key);
+        if (meta) meta.textContent = "OFF";
+      }
+      continue;
+    }
+    const st = new CameraStream(S.client, TOPIC[key], {
+      throttle: throttleOf(key), label: key,
+    });
+    st.onFrame((bmp) => draw[key](bmp));
+    st.start();
+    S.streams[key] = st;
+  }
+
+  // ---- HUD 真实遥测 (轻量话题, 10Hz 足够)
+  const RAD2DEG = 180 / Math.PI;
+  S.client.subscribe("/head/joint_states", (m) => {
+    // 实测顺序: name=["head_pitch_joint","head_yaw_joint"] -> position=[pitch, yaw] 弧度
+    const names = m.name || [];
+    const pos = m.position || [];
+    const ip = names.indexOf("head_pitch_joint");
+    const iy = names.indexOf("head_yaw_joint");
+    if (ip >= 0 && pos[ip] != null) tele.pitch = pos[ip] * RAD2DEG;
+    if (iy >= 0 && pos[iy] != null) tele.heading = ((pos[iy] * RAD2DEG) % 360 + 360) % 360;
+  }, { throttle: 100 });
+
+  S.client.subscribe("/lift/joint_states", (m) => {
+    const pos = m.position || [];
+    if (pos.length) tele.lift = pos[0];
+  }, { throttle: 100 });
+
+  S.client.subscribe("/databridge/slave/chasis_feedback", (m) => {
+    const v = m.linear && m.linear.x;
+    if (typeof v === "number") tele.speed = v;
+  }, { throttle: 100 });
+
+  S.client.subscribe("/teleoperation/slave/mode_controller_enabled_status", (m) => {
+    // 字段实测: {mode, ready, motion_planner_status}; 无左右臂区分
+    const on = !!(m && m.ready);
+    setLock("left", on ? "locked" : "unlocked");
+    setLock("right", on ? "locked" : "unlocked");
+  }, { throttle: 200 });
+}
+
+// ---------------------------------------------------------------- HUD 循环
+
+const tele = S.tele;
+let lastHud = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const t = (now - S.t0) / 1000;
+
+  if (S.mock) {
+    // mock: 数据动起来, 锁定状态交替出现, 便于检查三种样式
+    tele.heading = (t * 9) % 360;
+    tele.pitch = Math.sin(t * 0.7) * 9;
+    tele.roll = Math.sin(t * 0.35) * 5;
+    tele.speed = 0.35 + Math.sin(t * 0.55) * 0.28;
+    tele.lift = 0.45 + Math.sin(t * 0.3) * 0.25;
+    setLock("left", Math.sin(t * 0.4) > -0.2 ? "locked" : "unlocked");
+    setLock("right", Math.sin(t * 0.4 + 1.2) > -0.2 ? "locked" : "unlocked");
+  }
+
+  if (now - lastHud > 33) {
+    lastHud = now;
+    S.hud.update({
+      heading: tele.heading,
+      pitch: tele.pitch,
+      roll: tele.roll,
+      speed: tele.speed,
+      lift: tele.lift,
+    });
+  }
+}
+requestAnimationFrame(loop);
+
+// ---------------------------------------------------------------- 状态文本
+
+setInterval(() => {
+  const rows = [];
+  let mbps = 0;
+  let headFps = 0;
+  let maxDuty = 0;
+  let maxDecode = 0;
+  for (const key of ["head", "left", "right"]) {
+    const st = S.streams[key];
+    if (!st) continue;
+    st.sampleStats?.();
+    const d = st.stats;
+    mbps += (d.kbps || 0) / 1000;
+    if (d.decodeMs) { maxDecode = Math.max(maxDecode, d.decodeMs); maxDuty = Math.max(maxDuty, d.decodeDuty || 0); }
+    if (key === "head") headFps = d.fps || 0;
+    if (key !== "head") {
+      const el = $("m-" + key);
+      if (el) el.textContent = `${d.fps.toFixed(0)}fps`;
+    }
+    rows.push({ key, ...d });
+  }
+
+  // 自适应: 帧率远低于目标就降频; 恢复后逐步升回 (只调到中间值, 有上下限)
+  if (!S.mock) {
+    if (!S.cap) S.cap = { head: FPS.head, left: FPS.left, right: FPS.right };
+    for (const key of ["head", "left", "right"]) {
+      const st = S.streams[key];
+      if (!st || !FPS[key]) continue;
+      const cap = S.cap[key] || FPS[key];
+
+      const low = (st.fps || 0) < FPS[key] * 0.4;
+      S.badCount[key] = low ? (S.badCount[key] || 0) + 1 : 0;
+      if (ADAPTIVE && S.badCount[key] >= 3 && FPS[key] > 2) {
+        FPS[key] = Math.max(2, Math.round(FPS[key] * 0.5));
+        st.setThrottle(throttleOf(key));
+        S.badCount[key] = 0;
+        S.goodCount[key] = 0;
+        S.degraded[key] = (S.degraded[key] || 0) + 1;
+        continue;
+      }
+
+      // 恢复: 连续 8 次(约 4s)达到目标的 90% 才升一档, 避免来回抖
+      const good = (st.fps || 0) >= FPS[key] * 0.9 && FPS[key] < cap;
+      S.goodCount[key] = good ? (S.goodCount[key] || 0) + 1 : 0;
+      if (ADAPTIVE && S.goodCount[key] >= 8 && FPS[key] < cap) {
+        FPS[key] = Math.min(cap, Math.round(FPS[key] * 1.5));
+        st.setThrottle(throttleOf(key));
+        S.goodCount[key] = 0;
+        S.recovered[key] = (S.recovered[key] || 0) + 1;
+      }
+    }
+  }
+
+  $("status").textContent =
+    `${S.mock ? "MOCK" : "LIVE"} · LINK ${S.link} · ${mbps.toFixed(1)} Mbps` +
+    ` · HEAD ${headFps.toFixed(0)}fps · dec ${maxDecode.toFixed(1)}ms` +
+    (ADAPTIVE ? ` · duty ${maxDuty.toFixed(2)}` : "");
+  $("diag").textContent = JSON.stringify({
+    mock: S.mock, link: S.link, lock: S.lock, mbps: +mbps.toFixed(1),
+    fpsTarget: FPS, maxDecode: +maxDecode.toFixed(2), maxDuty: +maxDuty.toFixed(2),
+    streams: rows,
+  });
+
+  // ---------- 诊断面板
+  if (DEBUG) {
+    let verdict, vcls;
+    const starving = rows.some((r) => FPS[r.key] && r.fps < FPS[r.key] * 0.4);
+    if (S.link !== "OK" && !S.mock) { verdict = "链路断开：头显连不到机器人 9090"; vcls = "bad"; }
+    else if (maxDecode > 50) { verdict = "解码是瓶颈：本机 JPEG 解码太慢，降分辨率/帧率或换设备"; vcls = "bad"; }
+    else if (starving && maxDecode < 15) { verdict = "带宽是瓶颈：帧率上不去但解码很快 → Wi-Fi/rosbridge 太慢"; vcls = "warn"; }
+    else if (starving) { verdict = "混合瓶颈：解码偏慢且帧率不足"; vcls = "warn"; }
+    else { verdict = "正常"; vcls = "ok"; }
+
+    const lines = [];
+    lines.push(`LINK ${S.link}   ${mbps.toFixed(1)} Mbps   target head=${FPS.head} ${S.degraded?.head ? "(降" + S.degraded.head + ")" : ""}`);
+    lines.push("key    fps/tgt  kbps   dec ms  drop  err  size");
+    for (const r of rows) {
+      const tgt = FPS[r.key] || 0;
+      lines.push(
+        `${r.key.padEnd(6)} ${String(r.fps).padStart(4)}/${String(tgt).padEnd(3)} ` +
+        `${String(Math.round(r.kbps / 1000)).padStart(5)}M ` +
+        `${String(r.decodeMs).padStart(6)}  ${String(r.dropped).padStart(4)}  ` +
+        `${String(r.decodeErrors).padStart(3)}  ${r.size}`
+      );
+    }
+    $("dbg").innerHTML = `<span class="hd"></span>` +
+      lines.map((l) => `<div>${l}</div>`).join("") +
+      `<div class="verdict ${vcls}">${verdict}</div>`;
+  }
+}, 500);
+
+// ---------------------------------------------------------------- 交互
+
+$("btnFull").addEventListener("click", () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen?.();
+});
+
+$("btnHome").addEventListener("click", () => { location.href = "index.html"; });
+
+$("btnPause").addEventListener("click", () => {
+  S.paused = !S.paused;
+  $("btnPause").textContent = S.paused ? "继续" : "暂停";
+  if (S.paused) teardown();
+  else build();
+});
+
+$("btnMock").addEventListener("click", () => {
+  S.mock = !S.mock;
+  $("btnMock").textContent = S.mock ? "LIVE" : "Mock";
+  if (!S.mock && S.client) { S.client.close(); S.client = null; }
+  build();
+});
+
+build();
+$("dbg").style.display = DEBUG ? "block" : "none";
+window.addEventListener("beforeunload", () => S.client?.close());
+</script>
+</body>
+</html>

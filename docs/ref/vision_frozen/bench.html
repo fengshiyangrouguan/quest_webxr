@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>X2 视觉 · 解码基准</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; padding:22px 26px; background:#0b0d10; color:#e6edf3;
+         font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .sub { color:#8b96a5; font-size:12.5px; line-height:1.7; margin-bottom:16px; }
+  button { background:#2f81f7; color:#fff; border:0; border-radius:8px;
+           padding:10px 18px; font-size:14px; font-weight:600; cursor:pointer; }
+  button:disabled { background:#30363d; color:#8b949e; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-top:14px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #1d232c; }
+  th { color:#8b96a5; font-weight:500; font-size:11.5px; letter-spacing:.08em; }
+  td.n { font-family: ui-monospace, monospace; }
+  .ok { color:#3fb950; } .warn { color:#d29922; } .bad { color:#f85149; }
+  code { background:#1b212a; padding:1px 5px; border-radius:4px; font-size:12px; }
+  pre { background:#0d1117; border:1px solid #232a35; border-radius:8px; padding:10px;
+        font-size:11.5px; max-height:180px; overflow:auto; margin-top:14px; }
+</style>
+</head>
+<body>
+<h1>解码基准 · 真实相机帧</h1>
+<div class="sub">
+  用真机采到的 JPEG 反复走「base64 → 解码 → ImageBitmap」路径，测单帧解码耗时。
+  <code>理论最高帧率 = 1000 / 平均解码耗时</code>。
+  在 PC 上跑得到的是上限参考，<b>要在头显浏览器里跑一次才知道真实值</b>。
+</div>
+<button id="run">开始测试</button>
+<table>
+  <thead><tr><th>样本</th><th>尺寸</th><th>JPEG</th><th>平均</th><th>p50</th><th>p95</th><th>理论上限</th></tr></thead>
+  <tbody id="rows">
+    <tr><td colspan="7" style="color:#55607a">点击开始</td></tr>
+  </tbody>
+</table>
+<pre id="log"></pre>
+
+<script type="module">
+import { decodeJpegB64 } from "./camera_stream.js";
+
+const $ = (id) => document.getElementById(id);
+const SAMPLES = [
+  { name: "头部 720p", url: "docs/bench_head_720p.jpg" },
+  { name: "手臂 480p", url: "docs/bench_arm_480p.jpg" },
+];
+const N = 60;
+
+function b64(bytes) {
+  let s = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
+}
+
+function stats(arr) {
+  const a = [...arr].sort((x, y) => x - y);
+  const avg = a.reduce((s, v) => s + v, 0) / a.length;
+  const p = (q) => a[Math.min(a.length - 1, Math.floor(q * a.length))];
+  return { avg, p50: p(0.5), p95: p(0.95) };
+}
+
+async function run() {
+  $("run").disabled = true;
+  const rows = [];
+  for (const s of SAMPLES) {
+    let buf;
+    try {
+      buf = new Uint8Array(await (await fetch(s.url, { cache: "no-store" })).arrayBuffer());
+    } catch (e) {
+      rows.push(`<tr><td>${s.name}</td><td colspan="6" class="bad">加载失败: ${e.message}</td></tr>`);
+      continue;
+    }
+    const payload = b64(buf);
+    const times = [];
+    for (let i = 0; i < N; i++) {
+      const t0 = performance.now();
+      const bmp = await decodeJpegB64(payload);
+      times.push(performance.now() - t0);
+      (bmp.close || bmp.remove)?.call?.(bmp);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const st = stats(times);
+    const maxFps = 1000 / st.avg;
+    const cls = maxFps >= 45 ? "ok" : maxFps >= 25 ? "warn" : "bad";
+    rows.push(
+      `<tr><td>${s.name}</td>` +
+      `<td class="n">${bmpW(buf)}</td>` +
+      `<td class="n">${(buf.length / 1024).toFixed(0)} KB</td>` +
+      `<td class="n">${st.avg.toFixed(2)} ms</td>` +
+      `<td class="n">${st.p50.toFixed(2)} ms</td>` +
+      `<td class="n">${st.p95.toFixed(2)} ms</td>` +
+      `<td class="n ${cls}">${maxFps.toFixed(0)} fps</td></tr>`
+    );
+    $("rows").innerHTML = rows.join("");
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  $("log").textContent =
+    `总计 ${SAMPLES.length} 个样本 × ${N} 次\n` +
+    `注意: 浏览器主线程同时还要渲染 HUD 和绘制 canvas,\n` +
+    `实际可用帧率应低于这里的理论上限 (建议留 40% 余量)。`;
+  $("run").disabled = false;
+}
+
+function bmpW(buf) {
+  // 从 JPEG SOF 里读尺寸, 顺带验证确实是合法 JPEG
+  let i = 2;
+  while (i < buf.length - 9) {
+    if (buf[i] !== 0xFF) { i++; continue; }
+    const m = buf[i + 1];
+    const len = (buf[i + 2] << 8) | buf[i + 3];
+    if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
+      const h = (buf[i + 5] << 8) | buf[i + 6];
+      const w = (buf[i + 7] << 8) | buf[i + 8];
+      return `${w}x${h}`;
+    }
+    i += 2 + len;
+  }
+  return "?";
+}
+
+$("run").addEventListener("click", () => run().catch((e) => {
+  $("log").textContent = "运行出错: " + (e && e.stack ? e.stack : e);
+}));
+// ?auto=1 自动跑, 便于无头浏览器/远程验证
+if (new URLSearchParams(location.search).get("auto") === "1") {
+  $("log").textContent = "自动模式启动…";
+  run().catch((e) => {
+    $("log").textContent = "运行出错: " + (e && e.stack ? e.stack : e);
+  });
+}
+</script>
+</body>
+</html>

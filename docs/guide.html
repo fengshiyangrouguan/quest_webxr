@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Quest WebXR 机器人遥操作 · 从零开始的代码与理论指导书</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330;
+    --ink: #e6edf3; --dim: #8b96a5; --line: #2b3341;
+    --accent: #4ea1ff; --green: #3fb950; --amber: #d29922; --red: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+    font-family: -apple-system, "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height:1.75; font-size:16px; }
+  header { padding: 48px 24px 24px; max-width: 940px; margin: 0 auto; }
+  h1 { font-size: 30px; margin: 0 0 8px; letter-spacing:.5px; }
+  .sub { color: var(--dim); font-size: 15px; }
+  main { max-width: 940px; margin: 0 auto; padding: 0 24px 120px; }
+  h2 { font-size: 24px; margin: 56px 0 12px; padding: 10px 16px;
+    background: var(--panel); border-left: 4px solid var(--accent); border-radius: 6px; }
+  h3 { font-size: 19px; margin: 32px 0 10px; color: #bcd4f0; }
+  h4 { font-size: 16px; margin: 22px 0 6px; color: #d7e3f2; }
+  p { margin: 10px 0; }
+  a { color: var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background:#1c2330; padding:1px 6px; border-radius:5px; font-size:.9em; color:#ffd47f; }
+  pre { background:#0b0f16; border:1px solid var(--line); border-radius:8px;
+    padding:14px 16px; overflow-x:auto; line-height:1.55; }
+  pre code { background:none; padding:0; color:#c9d1d9; font-size:13px; }
+  table { border-collapse:collapse; width:100%; margin:14px 0; font-size:14.5px; }
+  th, td { border:1px solid var(--line); padding:8px 12px; text-align:left; vertical-align:top; }
+  th { background:var(--panel2); font-weight:600; }
+  .toc { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 22px; }
+  .toc ol { margin:8px 0 0; padding-left:22px; }
+  .toc li { margin:4px 0; }
+  .callout { border-left: 4px solid var(--amber); background: #241d0f; padding: 10px 16px;
+    border-radius: 0 8px 8px 0; margin: 16px 0; }
+  .callout.green { border-color: var(--green); background:#0f2014; }
+  .callout.red   { border-color: var(--red);   background:#20100f; }
+  .callout.blue  { border-color: var(--accent); background:#101b26; }
+  .callout b { color:#ffd47f; }
+  .kbd { background:#1c2330; border:1px solid var(--line); border-bottom-width:3px;
+    border-radius:5px; padding:1px 7px; font-family:ui-monospace,monospace; font-size:.85em; }
+  .flow { background:#0b0f16; border:1px solid var(--line); border-radius:8px;
+    padding:16px 20px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:13px;
+    line-height:1.7; overflow-x:auto; white-space:pre; color:#9ecbff; }
+  .tag { display:inline-block; font-size:12px; padding:1px 8px; border-radius:999px;
+    border:1px solid var(--line); color:var(--dim); margin-right:6px; }
+  .muted { color: var(--dim); }
+  hr { border:0; border-top:1px solid var(--line); margin:36px 0; }
+  footer { color:var(--dim); font-size:13px; max-width:940px; margin:0 auto; padding:24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Quest WebXR 机器人遥操作</h1>
+  <div class="sub">从零开始的代码与理论指导书 —— 面向「机器人控制零基础」，把数学、控制原理、代码结构串成一条线</div>
+</header>
+<main>
+
+<div class="toc">
+  <b>目录</b>
+  <ol>
+    <li><a href="#p0">第 0 部分 · 这个项目在干什么（全景）</a></li>
+    <li><a href="#p1">第 1 部分 · 数学基础（向量 / 坐标系 / 矩阵 / 四元数）</a></li>
+    <li><a href="#p2">第 2 部分 · 机械臂控制基础（关节、正逆运动学、死区、位置式控制）</a></li>
+    <li><a href="#p3">第 3 部分 · 三个文件逐段讲解</a>
+      <ol style="margin:4px 0 0">
+        <li><a href="#p3a">3.1 serve.py —— 中继服务器</a></li>
+        <li><a href="#p3b">3.2 robot/bridge/ —— 机器人上的伺服桥接</a></li>
+        <li><a href="#p3c">3.3 xr.html —— 头显里的 WebXR 客户端</a></li>
+      </ol>
+    </li>
+    <li><a href="#p4">第 4 部分 · 消息协议与数据流</a></li>
+    <li><a href="#p5">第 5 部分 · 学习路线与术语表</a></li>
+  </ol>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="p0">第 0 部分 · 这个项目在干什么（全景）</h2>
+
+<p>一句话：<b>你戴上 Meta Quest 头显，握着手柄做动作，远处的机器人双臂跟着做同样的动作</b>，头显里还能看到机器人头部的摄像头画面。</p>
+
+<div class="flow">Quest 浏览器(xr.html)  ──HTTPS/WSS──►  你的电脑(serve.py)  ──TCP/JSON──►  机器人(servo_bridge.py)  ──gRPC──►  机械臂/夹爪/头部/底盘
+   WebXR 读手柄/头显位姿           TLS+静态页+转发              500Hz 伺服 + 安全机制              SDK 直连
+        ▲ 画面 / 状态回传 ──────────────────────────────────────────────────────────────┘</div>
+
+<p>为什么分三层？这是整个项目最重要的一条结构约束：</p>
+<ul>
+  <li><b>浏览器不能开裸 TCP/UDP</b>，只能走 WebSocket（本质是 TCP）。所以必须有一个「中继」把浏览器流量转成机器人认识的协议。</li>
+  <li><b>x2robot SDK 是 Linux 专用 wheel，Windows 上装不了</b>，而且控制必须高频（500Hz）。所以控制程序必须<b>跑在机器人本机</b>（gRPC 走 localhost 才够快）。</li>
+  <li>于是你电脑上的 <code>serve.py</code> 只做「转接 + 转发」，真正的控制逻辑在机器人的 <code>servo_bridge.py</code>。</li>
+</ul>
+
+<div class="callout blue"><b>新手理解方式</b>：把这条链路想成「打电话」。头显（xr.html）是你，机器人是对方，serve.py 是电话线，servo_bridge.py 是对方的嘴和手。你只负责说出「我要往哪动」，对方负责真的把手伸过去。</div>
+
+<!-- ============================================================ -->
+<h2 id="p1">第 1 部分 · 数学基础</h2>
+
+<p>机械臂控制里翻来覆去只有几个概念，掌握它们就能看懂 90% 的代码。我们按「从具体到抽象」讲。</p>
+
+<h3>1.1 向量与「位置」</h3>
+<p>三维空间里一个点，用三个数表示：<code>[x, y, z]</code>。但<b>这三个数只有在一个坐标系里才有意义</b>。</p>
+<p>例：手柄在头显里读到 <code>[0.10, -0.20, 0.30]</code>，意思是「相对你开始站的位置，向右 10cm、向下 20cm、向后 30cm」。</p>
+<p>代码里的「位置」基本都是这种三元数组：<code>dp = [dx, dy, dz]</code>、<code>pos = [x, y, z]</code>。</p>
+
+<h3>1.2 坐标系（参考系）</h3>
+<p>一个坐标系 = <b>原点 + 三个互相垂直的方向轴</b>。同一个物理点，换一个坐标系，三个数就完全变了。这个「换底」过程叫<b>坐标变换</b>。</p>
+<p>本项目用到两个关键坐标系：</p>
+<table>
+  <tr><th>坐标系</th><th>X 轴</th><th>Y 轴</th><th>Z 轴</th><th>说明</th></tr>
+  <tr><td>WebXR <code>local-floor</code></td><td>右</td><td>上</td><td>后（朝你）</td><td>头显视角，原点=你开始站的位置</td></tr>
+  <tr><td>机器人 <code>base_link</code>（语义）</td><td>前</td><td>左</td><td>上</td><td>机器人视角，原点=机器人底座</td></tr>
+</table>
+
+<h3>1.3 用矩阵做「换轴」</h3>
+<p>我们要把「头显里的位移」翻译成「机器人系的位移」。三个轴对应关系是：</p>
+<div class="flow">机器人 X(前) = -头显 z        （"后"的反方向就是"前"）
+机器人 Y(左) = -头显 x        （"右"的反方向就是"左"）
+机器人 Z(上) = +头显 y        （直接相同）</div>
+
+<p>写成代码，就是 <code>xr.html</code> 里的 <code>MAP</code> 和 <code>mapVec</code>：</p>
+<pre><code>const MAP = [[0, 0, -1], [-1, 0, 0], [0, 1, 0]];  // 每行对应机器人一个轴
+
+function mapVec(v) {
+  // 把矩阵的每一行与向量 v 做"点积"
+  const x = MAP[0][0]*v[0] + MAP[0][1]*v[1] + MAP[0][2]*v[2];
+  const y = MAP[1][0]*v[0] + MAP[1][1]*v[1] + MAP[1][2]*v[2];
+  const z = MAP[2][0]*v[0] + MAP[2][1]*v[1] + MAP[2][2]*v[2];
+  ...
+}</code></pre>
+<p>这就是<b>矩阵乘向量</b>：<code>结果 = 矩阵 × 向量</code>。3×3 矩阵的每一行是「新坐标系的一个轴在旧坐标系里的表达」。</p>
+
+<h3>1.4 姿态（旋转）与四元数</h3>
+<p>一个物体除了「在哪儿」（位置），还有「朝哪」（姿态）。姿态本质是一个旋转。</p>
+<p>描述旋转有三种常见方式，本项目主要用<b>四元数（quaternion）</b>：</p>
+<table>
+  <tr><th>方式</th><th>几个数</th><th>优点</th><th>缺点</th></tr>
+  <tr><td>欧拉角（绕 X/Y/Z 各转多少）</td><td>3</td><td>直观</td><td>万向锁，插值难</td></tr>
+  <tr><td>旋转矩阵</td><td>9</td><td>可直接乘向量</td><td>冗余、有约束、插值难</td></tr>
+  <tr><td><b>四元数</b></td><td>4</td><td>无奇点、好插值、易组合</td><td>不直观</td></tr>
+</table>
+<p>四元数写成 <code>[x, y, z, w]</code>。它的几何意义：<b>绕轴 <code>(x,y,z)</code> 旋转角度 <code>θ</code></b>，其中</p>
+<div class="flow">w      = cos(θ/2)
+|x,y,z| = sin(θ/2)   （(x,y,z) 是旋转轴的方向）</div>
+<p>关键性质：</p>
+<ul>
+  <li><b>恒等旋转（不转）= <code>[0,0,0,1]</code></b>。代码里到处能看到这个默认值。</li>
+  <li><b>旋转的「加法」是四元数乘法</b> <code>q_mul(a, b)</code>：先转 a 再转 b 的效果 = 一个四元数。</li>
+  <li><b>长度必须是 1</b>（单位四元数）。数值误差会让它漂移，所以要 <code>q_norm</code> 归一化。</li>
+</ul>
+<pre><code># robot/bridge/ 里的四元数乘法
+def q_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (aw*bx + ax*bw + ay*bz - az*by,
+            aw*by - ax*bz + ay*bw + az*bx,
+            aw*bz + ax*by - ay*bx + az*bw,
+            aw*bw - ax*bx - ay*by - az*bz)</code></pre>
+<p>配套的工具函数（两边都有对应的 JS 版）：</p>
+<ul>
+  <li><code>q_from_rotvec(v)</code> / <code>qFromAxisAngle(axis, ang)</code>：把「轴 + 角」转成四元数。</li>
+  <li><code>axisAngle(q)</code>：反过来，把四元数拆成「轴 + 角」。</li>
+  <li><code>qNlerp(a, b, t)</code>：在两个姿态之间按比例 t 插值（平滑过渡用）。</li>
+</ul>
+
+<h3>1.5 「位姿」= 位置 + 姿态</h3>
+<p>机器人末端（机械手）的状态，用 7 个数完整描述：</p>
+<div class="flow">位姿 Pose = [ x, y, z,  qx, qy, qz, qw ]
+              └─ 位置 ─┘  └──── 姿态(四元数) ────┘</div>
+<p>SDK 的 <code>set_end_pose(Pose)</code> 接收的就是这样一个结构。理解了这 7 个数，就理解了「末端位姿」这个概念。</p>
+
+<h3>1.6 渲染里的一点点矩阵（了解即可）</h3>
+<p><code>xr.html</code> 把 HUD 和相机画面画在眼前，用到 <b>4×4 变换矩阵</b>（旋转 + 平移 + 缩放合在一张表里）。WebGL 用<b>列主序</b>存储，所以：</p>
+<ul>
+  <li><code>m4translate(x,y,z)</code> 的平移分量在数组下标 <code>12,13,14</code>。</li>
+  <li><code>m4mul(a,b)</code> 是矩阵乘法。</li>
+  <li>渲染管线里 MVP = <b>P</b>rojection × <b>V</b>iew × <b>M</b>odel：先摆物体（model），再搬到相机前（view），最后透视投影到屏幕（projection）。</li>
+</ul>
+<p>这一块只需要知道「面板是一张 1×1 的小方块，被 scale + translate 放到眼前」，不用深究推导。</p>
+
+<!-- ============================================================ -->
+<h2 id="p2">第 2 部分 · 机械臂控制基础</h2>
+
+<h3>2.1 关节 vs 末端</h3>
+<p>这只机械臂有 <b>6 个旋转关节</b>（肩、肘、腕……），每个关节一个角度。它们整体决定了<b>末端（手）在空间里的位姿</b>。</p>
+<div class="flow">关节角 q = [j1, j2, j3, j4, j5, j6]   （6 个电机各转多少）
+   │ 正运动学 FK（唯一）
+   ▼
+末端位姿 = [x, y, z, qx, qy, qz, qw]</div>
+
+<h3>2.2 正运动学 vs 逆运动学</h3>
+<ul>
+  <li><b>正运动学 FK（Forward Kinematics）</b>：已知 6 个关节角，算末端在哪。答案唯一。</li>
+  <li><b>逆运动学 IK（Inverse Kinematics）</b>：已知末端想去的位姿，反推 6 个关节角。通常有多组解（肘关节往上拐还是往下拐）。</li>
+</ul>
+<p>这两个 API 的区别，是本项目最核心的踩坑点：</p>
+<table>
+  <tr><th>接口</th><th>你给什么</th><th>机器人做什么</th><th>风险</th></tr>
+  <tr><td><code>set_end_pose(Pose)</code></td><td>末端目标位姿</td><td>内部做 IK + <b>插值平滑</b>，但<b>必须持续高频刷新</b></td><td>频率不够就不动（见 2.3）</td></tr>
+  <tr><td><code>set_joint_positions(...)</code></td><td>6 个关节角</td><td><b>直接冲过去，无插值无限速</b></td><td>大角度差 = 全速甩，曾造成事故</td></tr>
+</table>
+
+<div class="callout red"><b>事故记录</b>：项目早期用 <code>set_joint_positions</code> 一次下了 0.997 rad 的关节角，机械臂全速甩过去，编码器绕圈触发 <code>PosLimitUnrecoverable</code> 锁死。所以关节模式<b>只用于复位/泊车</b>，且必须自己写插值（见 2.5 的 smoothstep）。</div>
+
+<h3>2.3 死区 0.7mm 与频率门槛（为什么必须 500Hz）</h3>
+<p>实测发现一个关键现象：<code>set_end_pose</code> 给的「目标」如果只比「当前实际位置」领先 <b>0.2~0.3mm</b>，控制器会判定「已经到位」，于是<b>完全不动</b>。这个「到位死区」约 <b>0.7mm</b>。</p>
+<p>另一个现象：目标必须<b>持续刷新</b>。实测频率与到位率的关系：</p>
+<div class="flow"> 20 Hz → 50%      100 Hz → 85%      300 Hz → 90%      500 Hz → 93%</div>
+<p>是「软饱和」不是开关：越高越好，500Hz 是官方示例的设计点（`dt=0.002`）。所以桥接的伺服线程跑 <b>500Hz</b>。</p>
+
+<h3>2.4 位置式控制（三代方案的演进）</h3>
+<p>这是本项目最有价值的工程结论，理解它你就理解了整个控制设计。</p>
+<table>
+  <tr><th>代</th><th>做法</th><th>结果</th></tr>
+  <tr><td>一代</td><td><code>target = 实测 + v·dt</code></td><td>目标只领先实测 0.2mm，<b>掉进 0.7mm 死区，只走 1mm/s</b></td></tr>
+  <tr><td>二代</td><td><code>aim += v·dt</code>（速度积分）</td><td>能用但<b>停不下来</b>：手一歪就一直累积走</td></tr>
+  <tr><td>三代（当前）</td><td><code>target = 抓取基准 + 手部增量</code></td><td>手停哪末端停哪，速度交给控制器自己规划</td></tr>
+</table>
+<p>核心代码在 <code>servo_bridge.py</code> 的 <code>servo_loop</code>：</p>
+<pre><code>if grab is not None:
+    # 位置模式: 末端目标 = 抓取时的末端位姿 + 手部位移
+    tx = grab[0] + dp[0]
+    ty = grab[1] + dp[1]
+    tz = grab[2] + dp[2]
+    qn = q_norm(q_mul(grab[3:7], dq))     # 姿态同理: 基准姿态 × 手部转角
+else:
+    # 未抓取: 直接跟着实测位置 (保持, 不发"往前推"的目标)
+    aim[0], aim[1], aim[2] = p
+    aim[3], aim[4], aim[5], aim[6] = q</code></pre>
+<p>「抓取基准」（grab）是按下握持那一刻记录下来的末端位姿；之后每帧只把<b>手的增量</b>（dp / dq）加到它上面。</p>
+
+<h3>2.5 离合（clutch / deadman）</h3>
+<p>「离合」= 只有按住某个键时，手才控制机械臂；松开就保持当前位置。这是安全的核心。</p>
+<p>在 <code>xr.html</code> 的 <code>updateArm</code> 里：</p>
+<pre><code>const gripv = gp.grip;                                   // 握持键的力度 0..1
+const want = st.on ? (gripv &gt; CFG.RELEASE) : (gripv &gt; CFG.ENGAGE);  // 迟滞防抖
+
+if (!want) {
+  if (st.on) wsSend({ type: "release", side });          // 松开 → 保持当前位置
+  st.on = false; return;
+}
+if (!st.on) {
+  st.on = true;
+  st.p0 = 当前手部位置; st.q0 = 当前手部姿态;             // 记录基准
+  wsSend({ type: "grab", side });                        // 告诉机器人"以当前末端为基准"
+  return;
+}</code></pre>
+<div class="callout"><b>注意语义</b>：本项目 HUD 用「锁定/解锁」表示「机械臂跟不跟手」，但这里把语义反转成了「<b>按住握持 = 解锁（跟手）、松开 = 锁定（原地不动）</b>」。读代码时先认准 <code>st.on == true</code> 表示「正在跟手」。</div>
+
+<h3>2.6 平滑、限速、看门狗</h3>
+<ul>
+  <li><b>低通平滑 SMOOTH=0.35</b>：头显位姿有噪声（约 0.5mm），每帧只向新值靠近 35%，否则腕关节会发出卡顿声。</li>
+  <li><b>限速 MAX_RATE=0.8 m/s</b>：限制<b>每帧增量</b>。跟踪跳变时机械臂「滑过去」而不是「瞬移过去」。</li>
+  <li><b>看门狗 0.3s</b>：0.3 秒没收到任何输入 → 速度归零，但<b>保持位置</b>（不是断电）。防止通信中断后机械臂乱飞。</li>
+  <li><b>断帧保护 GAP_MS=120</b>：XR 会话暂停/恢复时手部位姿会跳一下，代码会「平移基准」抵消这一跳。</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="p3">第 3 部分 · 三个文件逐段讲解</h2>
+
+<h3 id="p3a">3.1 serve.py —— 中继服务器（你电脑上跑）</h3>
+<p>职责：给浏览器提供 HTTPS 页面 + WebSocket，把 WebSocket 收到的消息<b>原样转发</b>给机器人 TCP，再把机器人回传的状态广播给所有页面。</p>
+
+<h4>关键类与函数</h4>
+<table>
+  <tr><th>结构</th><th>作用</th></tr>
+  <tr><td><code>TcpForwarder</code></td><td>维护到机器人 <code>:9200</code> 的 TCP 长连接；广播状态；<code>send()</code> 转发、<code>zero()</code> 下发零速度</td></tr>
+  <tr><td><code>Handler.do_GET</code></td><td>分发：<code>/version</code>、<code>/stats</code>、静态文件、WebSocket 握手</td></tr>
+  <tr><td><code>ws_handler / TcpForwarder</code></td><td>WebSocket 与到机器人的 TCP 都由 <b>aiohttp + asyncio</b> 处理（不再手写帧编解码）</td></tr>
+  <tr><td><code>create_app</code></td><td>路由表：<code>/ws</code>、<code>/xr</code>、<code>/version</code>、<code>/stats</code>、静态文件</td></tr>
+  <tr><td><code>_gen_cert_python</code></td><td>用 cryptography 库自签证书（写 IP 进 SAN），供 WebXR 的 HTTPS 用</td></tr>
+</table>
+
+<h4>值得记住的两处设计</h4>
+<ul>
+  <li><b>页面全走时立刻归零</b>：<code>Handler</code> 的 <code>finally</code> 里，最后一个 WS 客户端断开 → <code>forwarder.zero()</code>，不等机器人 0.3s 看门狗。</li>
+  <li><b>构建号自动热重载</b>：<code>build_id()</code> 用「文件修改时间 + 大小」当版本号，注入 <code>xr.html</code> 的 <code>__BUILD__</code> 占位符；页面每 3 秒查一次 <code>/version</code>，发现变了就刷新。这样你改完页面，头显不用手动清缓存。</li>
+</ul>
+
+<h3 id="p3b">3.2 robot/bridge/ —— 伺服桥接（机器人上跑）</h3>
+<p>职责：接收「速度/位姿增量」指令，用 SDK 以 500Hz 驱动双臂，同时回传状态和相机画面。</p>
+
+<h4>线程模型（核心，理解它等于理解整个程序）</h4>
+<table>
+  <tr><th>线程</th><th>频率</th><th>职责</th></tr>
+  <tr><td><code>servo_loop</code></td><td>500 Hz</td><td>双臂 <code>set_end_pose</code>；看门狗、限速、跳变检测都在这</td></tr>
+  <tr><td><code>reader_loop</code></td><td>100 Hz</td><td>读双臂实际位姿 + 关节状态</td></tr>
+  <tr><td><code>aux_loop</code></td><td>20 Hz</td><td>夹爪/头部/升降（变化时下发）；底盘（持续刷新 + 超时归零）；每 0.5s 回读实际值</td></tr>
+  <tr><td><code>cam_loop</code></td><td>8 Hz</td><td>头部相机取帧 → 降采样 → 广播 JPEG</td></tr>
+  <tr><td><code>tcp_source</code></td><td>—</td><td>监听 :9200，收 JSON 指令、广播状态行</td></tr>
+</table>
+<p>为什么「写」和「读」分两个线程？实测：<code>set_end_pose</code> ×2 双臂 = 1001µs，<code>get_end_pose</code> 378µs；写 2 + 读 2 = 1817µs，单线程塞不进 500Hz。所以伺服线程只写（500Hz），读数交给独立线程（100Hz）。gRPC 调用会释放 GIL，两个线程能并行。</p>
+
+<h4>状态机：抓取 / 释放 / 复位</h4>
+<pre><code>def begin_grab(self, side):   # 收到 {"type":"grab"}
+    p, q = 当前末端位姿
+    self.grab[side] = (p[0],p[1],p[2], q[0],q[1],q[2],q[3])   # 记录基准
+    self.dp[side] = [0,0,0]; self.dq[side] = [0,0,0,1]
+
+def set_delta(self, side, dp, dq):   # 收到 {"type":"delta"}
+    self.dp[side] = dp[:3]; self.dq[side] = dq[:4]            # 更新手部增量
+
+def end_grab(self, side):      # 收到 {"type":"release"}
+    self.grab[side] = None     # 不再跟手, servo_loop 会保持当前位置</code></pre>
+
+<h4>安全机制一览</h4>
+<table>
+  <tr><th>机制</th><th>参数</th><th>效果</th></tr>
+  <tr><td>看门狗</td><td>0.3s</td><td>无输入 → 位置保持（不发新目标）</td></tr>
+  <tr><td>位移夹紧</td><td><code>--maxdev</code> 默认 0=关</td><td>目标距基准超过限值就夹住（调试用，默认关）</td></tr>
+  <tr><td>目标瞬移检测</td><td>单周期 &gt;5mm</td><td>记录日志，用于定位跟踪跳变</td></tr>
+  <tr><td>写入失败</td><td>连续 &gt;2000 次</td><td>中止并原地保持</td></tr>
+  <tr><td>复位</td><td>50Hz smoothstep</td><td>平滑回到安全位形 <code>[0, 0.90, -0.38, 0,0,0]</code></td></tr>
+</table>
+
+<h3 id="p3c">3.3 xr.html —— WebXR 客户端（头显里跑）</h3>
+<p>职责：进入沉浸模式，读手柄/头显位姿，算出手部增量发给桥接，同时渲染相机画面 + HUD。</p>
+
+<h4>四大块</h4>
+<table>
+  <tr><th>块</th><th>行号区</th><th>作用</th></tr>
+  <tr><td>参数与状态 <code>CFG</code> / <code>S</code></td><td>97–230</td><td>所有可调参数和运行时状态集中在这里</td></tr>
+  <tr><td>数学工具（四元数/矩阵/映射）</td><td>232–285</td><td>与 Python 侧一一对应的 JS 实现</td></tr>
+  <tr><td>输入处理 <code>readGamepad</code> / <code>updateArm</code> / <code>updateAux</code></td><td>347–644</td><td>把物理按键/位姿翻译成 JSON 指令</td></tr>
+  <tr><td>渲染 <code>initGl</code> / <code>drawHudTexture</code> / <code>render</code></td><td>695–1178</td><td>WebGL 画相机纹理 + HUD 画布</td></tr>
+</table>
+
+<h4>主循环 onFrame（XR 每帧回调，~90Hz）</h4>
+<pre><code>function onFrame(time, frame) {
+  session.requestAnimationFrame(onFrame);          // 预约下一帧
+  for (const src of session.inputSources) {         // 遍历手柄
+    const gp = readGamepad(src);                    // 读按键/摇杆
+    updateArm(side, pose.transform, gp);            // 离合 + 位置增量
+  }
+  sendDeltas(false);                                // 把增量发给桥接 (限 80Hz)
+  updateAux(frame, dtf);                            // 夹爪/头/底盘/升降
+  render(frame, S.gl, S.layer);                     // 画画面
+}</code></pre>
+
+<h4>输入 → 指令 对照表</h4>
+<table>
+  <tr><th>物理输入</th><th>产出指令</th><th>去向</th></tr>
+  <tr><td>握持键（按住=解锁）</td><td><code>grab</code> / <code>release</code> + <code>delta</code></td><td>机械臂</td></tr>
+  <tr><td>扳机</td><td><code>gripper</code></td><td>夹爪（仅在解锁时）</td></tr>
+  <tr><td>左摇杆</td><td><code>chassis</code></td><td>底盘</td></tr>
+  <tr><td>右摇杆 Y</td><td><code>lift</code></td><td>升降台</td></tr>
+  <tr><td>头显朝向</td><td><code>head</code></td><td>头部云台</td></tr>
+  <tr><td>长按 X</td><td><code>to_safe</code></td><td>接管：zero → safe（头部左右回正）</td></tr>
+  <tr><td>短按 X（接管/暂停态）</td><td>—</td><td>暂停 / 恢复（暂停时离合无效）</td></tr>
+  <tr><td>长按 X（接管/暂停态）</td><td><code>reset</code></td><td>回零位并退出接管（回零完成后头部左右回中）</td></tr>
+  <tr><td>长按 A+B</td><td><code>to_safe</code></td><td>回安全位形（保持接管态，不碰头部）</td></tr>
+  <tr><td>长按 A / 长按 B</td><td>—</td><td>录制开始结束 / 丢弃本轮录制</td></tr>
+</table>
+
+<h4>HUD 是怎么画上去的（两层纹理）</h4>
+<p>相机画面和 HUD 是<b>两张纹理</b>，叠在同一块「面板」上：</p>
+<div class="flow">相机帧(JPEG base64) ──atob→ Uint8Array ──createImageBitmap→ 纹理 A
+HUD(Canvas 2D 画的文字/线条) ──────────────────────────→ 纹理 B
+render(): 先画 A(不透明) → 再画 B(混合, 关深度测试) → 得到"画面上叠 HUD"</div>
+<p>面板本身是「单位方片 + 缩放平移」放到眼前 <code>1.00m</code> 处（<code>panelMatrix()</code>）。</p>
+<div class="callout green"><b>这里有一个修过的经典 bug</b>：之前 HUD 在混合绘制后又<b>关掉混合再画了一遍</b>，透明区域被当成黑色糊上去，把相机画面整块盖掉，表现就是「纹理上传成功了但头显里看不到画面」。教训：画透明纹理一定要保持 BLEND 开启。</div>
+
+<!-- ============================================================ -->
+<h2 id="p4">第 4 部分 · 消息协议与数据流</h2>
+<p>浏览器和桥接之间是一行一行的 JSON（用 <code>\n</code> 分隔）。</p>
+
+<h4>页面 → 机器人（指令）</h4>
+<pre><code>{"type":"grab","side":"left"}                          // 以当前末端为基准
+{"type":"delta","left":{"dp":[x,y,z],"dq":[qx,qy,qz,qw]}}  // 手部增量(相对基准)
+{"type":"release","side":"left"}                       // 保持当前位置
+{"type":"gripper","left":0.8,"right":0.0}              // 夹爪 0..1.5
+{"type":"head","pitch":0.3,"yaw":0.5}                  // 头部, 单位弧度
+{"type":"lift","pos":0.70}                             // 升降台 0..0.78 m
+{"type":"chassis","vx":0.05,"vyaw":0.0}                // 底盘速度, 0.4s 超时归零
+{"type":"reset"}                                       // 双臂回安全位形</code></pre>
+
+<h4>机器人 → 页面（状态 / 画面）</h4>
+<pre><code>{"type":"status", "servo_hz":500, "aim":{...}, "aux_actual":{...}, ...}
+{"type":"frame", "jpeg":"&lt;base64&gt;"}                // 头部相机帧</code></pre>
+
+<p>数据流串起来看（以「动一下手」为例）：</p>
+<div class="flow">1. 你按下握持键
+2. updateArm 记下基准 p0/q0, 发 {"type":"grab"}
+3. 桥接 begin_grab 记下当前末端位姿
+4. 你移动手, 每帧 updateArm 算 dp = 手现在位置 - p0, 平滑限速后发 {"type":"delta"}
+5. 桥接 set_delta 更新 dp, servo_loop 每 2ms 把 (grab + dp) 下发 set_end_pose
+6. 机械臂控制器内部 IK + 插值, 手臂跟上
+7. 你松开握持, 发 {"type":"release"}, 桥接 grab=None, 手臂保持当前位置</div>
+
+<!-- ============================================================ -->
+<h2 id="p5">第 5 部分 · 学习路线与术语表</h2>
+
+<h3>5.1 建议的学习顺序（由浅入深）</h3>
+<ol>
+  <li><b>向量与坐标系</b>：先把「同一方向在不同坐标系里分量不同」这件事建立直觉。看 <code>xr.html</code> 的 <code>mapVec</code>。</li>
+  <li><b>四元数</b>：只看「它是 4 个数描述一个旋转、乘法=组合旋转、单位长度」三条，不背公式。看 <code>q_mul</code>。</li>
+  <li><b>正/逆运动学</b>：理解「关节角 ↔ 末端位姿」两条路。看 <code>robot/bridge/core.py</code> 的 <code>prepare</code>。</li>
+  <li><b>位置式控制 + 死区 + 频率</b>：这是本项目的灵魂。重读第 2.3、2.4 节。</li>
+  <li><b>线程模型</b>：搞懂「为什么写和读分两个线程、为什么 500Hz」。看 <code>servo_loop</code> / <code>reader_loop</code>。</li>
+  <li><b>渲染</b>：最后再碰 WebGL，它和控制无关，纯「把画面画出来」。</li>
+</ol>
+
+<h3>5.2 术语表</h3>
+<table>
+  <tr><th>术语</th><th>一句话解释</th></tr>
+  <tr><td>末端（end-effector）</td><td>机械臂最后一段，通常装夹爪，是我们关心的「手」</td></tr>
+  <tr><td>位姿（pose）</td><td>位置 + 姿态，7 个数</td></tr>
+  <tr><td>四元数（quaternion）</td><td>4 个数表示旋转</td></tr>
+  <tr><td>FK / IK</td><td>关节角→末端 / 末端→关节角</td></tr>
+  <tr><td>死区（deadband）</td><td>目标领先实际不到阈值就不动（实测 0.7mm）</td></tr>
+  <tr><td>离合 / deadman</td><td>按住才控制、松开就保持</td></tr>
+  <tr><td>看门狗（watchdog）</td><td>超时无输入自动停机/保位</td></tr>
+  <tr><td>低通（low-pass）</td><td>滤掉高频噪声的平滑手段</td></tr>
+  <tr><td>限速（rate limit）</td><td>限制每帧变化量，防止瞬移</td></tr>
+  <tr><td>gRPC</td><td>机器人和 SDK 之间的 RPC 协议（本项目只在 localhost 用）</td></tr>
+  <tr><td>WebSocket / WSS</td><td>浏览器到服务器的长连接；WSS = 加密版</td></tr>
+  <tr><td>TF（坐标变换树）</td><td>ROS 里描述各部件坐标系之间关系的东西</td></tr>
+</table>
+
+<div class="callout blue"><b>继续补理论的免费资源</b>：
+  <br>· 线性代数「向量/矩阵/点积」：可汗学院或 3Blue1Brown《Essence of Linear Algebra》系列（视频，直观）。
+  <br>· 四元数：3Blue1Brown《Quaternions and 3D rotation》可视化。
+  <br>· 机器人学入门：Peter Corke《Robotics, Vision and Control》或免费讲义「Modern Robotics」(Northwestern, Lynch &amp; Park，有公开 PDF 和视频)。
+  <br>· 正逆运动学：搜「Denavit-Hartenberg (DH) 参数」即可入门。
+</div>
+
+<hr>
+<p class="muted">本指导书随代码生成于 2026-11-28，行号对应当时的 <code>xr.html</code> / <code>robot/bridge/</code> / <code>serve.py</code>。改代码后行号会漂移，但函数名和结构基本稳定。</p>
+
+</main>
+<footer>Quest WebXR 遥操作 · 从零开始的代码与理论指导书</footer>
+</body>
+</html>

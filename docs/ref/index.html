@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>X2 · 控制</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:#0b0d10; color:#e6edf3;
+         font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+         display:flex; flex-direction:column; align-items:center; padding: max(28px,5vh) 20px 40px; }
+  .head, .stack, .status, .foot { width:min(620px,94vw); }
+  h1 { font-size:21px; margin:0 0 6px; }
+  .sub { color:#8b96a5; font-size:13px; line-height:1.7; margin-bottom:20px; }
+  .stack { display:flex; flex-direction:column; gap:12px; }
+  a.entry { display:flex; align-items:center; gap:14px; text-decoration:none; color:inherit;
+            background:#12161c; border:1px solid #232a35; border-radius:14px;
+            padding:18px 20px; min-height:74px; transition:border-color .15s, background .15s; }
+  a.entry:hover { border-color:#3b4757; background:#161b22; }
+  a.entry .ico { font-size:21px; width:26px; text-align:center; flex:0 0 auto; }
+  a.entry .txt { flex:1 1 auto; min-width:0; }
+  a.entry .t1 { font-size:16px; font-weight:600; margin-bottom:3px; }
+  a.entry .t2 { font-size:12px; color:#7d8797; line-height:1.5; }
+  a.entry .arrow { color:#4a5568; font-size:18px; }
+  a.entry.primary { background:#12315a; border-color:#1f5aa8; }
+  a.entry.primary:hover { background:#153a6b; border-color:#2f7ade; }
+  a.entry.primary .t2 { color:#93b4dd; }
+  a.entry.sealed { opacity:.55; }
+  .row2 { display:flex; gap:12px; }
+  .row2 a.entry { flex:1 1 0; min-height:62px; padding:14px 16px; }
+  .row2 .t1 { font-size:14px; } .row2 .t2 { font-size:11px; }
+  .status { margin-top:22px; padding:14px 16px; background:#0e1116;
+            border:1px solid #1c222b; border-radius:11px;
+            font-family: ui-monospace, monospace; font-size:11.5px;
+            color:#7d8797; line-height:1.9; }
+  .status b { color:#c9d1d9; font-weight:500; }
+  .foot { margin-top:16px; font-size:11.5px; color:#4a5568; line-height:1.8; }
+  .foot a { color:#5b6b80; }
+</style>
+</head>
+<body>
+
+<div class="head">
+  <h1>X2 · 控制</h1>
+  <div class="sub">
+    走 rosbridge 直连机器人，不使用 x2robot SDK（它是 Linux 专用 wheel）。<br />
+    视觉相关的代码已封存到 <code style="color:#8b96a5">vision_frozen/</code>。
+  </div>
+</div>
+
+<div class="stack">
+  <a class="entry primary" href="quest_vr_control.html">
+    <span class="ico">🎮</span>
+    <span class="txt">
+      <span class="t1">控制台（WebXR + rosbridge）</span>
+      <span class="t2">位姿发布 · deadman · 限速 · 默认演练话题</span>
+    </span>
+    <span class="arrow">›</span>
+  </a>
+
+  <a class="entry" href="webxr_input_test.html">
+    <span class="ico">🧭</span>
+    <span class="txt">
+      <span class="t1">WebXR 输入自检</span>
+      <span class="t2">确认头显位姿/按键能否被页面读到（需安全上下文）</span>
+    </span>
+    <span class="arrow">›</span>
+  </a>
+
+  <div class="row2">
+    <a class="entry" href="vision_frozen/cams.html">
+      <span class="ico">👁</span>
+      <span class="txt">
+        <span class="t1">视觉（已封存）</span>
+        <span class="t2">仍可打开，但不再维护</span>
+      </span>
+    </a>
+    <a class="entry" href="vision_frozen/bench.html">
+      <span class="ico">⏱</span>
+      <span class="txt">
+        <span class="t1">解码基准</span>
+        <span class="t2">已封存</span>
+      </span>
+    </a>
+  </div>
+</div>
+
+<div class="status">
+  <div>机器人 &nbsp;<b id="s-robot">读取中…</b></div>
+  <div>页面源 &nbsp;<b id="s-origin">—</b></div>
+  <div>安全上下文 &nbsp;<b id="s-sec">—</b></div>
+</div>
+
+<div class="foot">
+  控制侧结论与协议坑见 <a href="CONTROL.md">CONTROL.md</a>。
+  发布话题前必须先 <code>advertise</code>；订阅不存在的话题会被静默丢弃。
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+fetch("robot.json", { cache: "no-store" })
+  .then((r) => r.json())
+  .then((c) => { $("s-robot").textContent = `${c.host}:${c.rosbridge_port || 9090}`; })
+  .catch(() => { $("s-robot").textContent = "robot.json 读取失败"; });
+$("s-origin").textContent = location.origin;
+$("s-sec").textContent = window.isSecureContext
+  ? (navigator.xr ? "可用（WebXR 可申请）" : "有，但无 navigator.xr")
+  : "否 —— WebXR 不可用（需 https 或 localhost）";
+</script>
+</body>
+</html>

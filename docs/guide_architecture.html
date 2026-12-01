@@ -1,0 +1,787 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Quest WebXR 遥操作 · 代码架构逐文件导读</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330;
+    --ink: #e6edf3; --dim: #8b96a5; --line: #2b3341;
+    --accent: #4ea1ff; --green: #3fb950; --amber: #d29922; --red: #f85149; --purple: #bc8cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+    font-family: -apple-system, "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height:1.75; font-size:16px; }
+  header { padding: 48px 24px 20px; max-width: 980px; margin: 0 auto; }
+  h1 { font-size: 30px; margin: 0 0 8px; letter-spacing:.5px; }
+  .sub { color: var(--dim); font-size: 15px; }
+  main { max-width: 980px; margin: 0 auto; padding: 0 24px 120px; }
+  h2 { font-size: 24px; margin: 56px 0 12px; padding: 10px 16px;
+    background: var(--panel); border-left: 4px solid var(--accent); border-radius: 6px; }
+  h3 { font-size: 19px; margin: 34px 0 10px; color: #bcd4f0; }
+  h4 { font-size: 16px; margin: 22px 0 6px; color: #d7e3f2; }
+  p { margin: 10px 0; }
+  a { color: var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background:#1c2330; padding:1px 6px; border-radius:5px; font-size:.9em; color:#ffd47f; }
+  pre { background:#0b0f16; border:1px solid var(--line); border-radius:8px;
+    padding:14px 16px; overflow-x:auto; line-height:1.55; }
+  pre code { background:none; padding:0; color:#c9d1d9; font-size:13px; }
+  table { border-collapse:collapse; width:100%; margin:14px 0; font-size:14.5px; }
+  th, td { border:1px solid var(--line); padding:8px 12px; text-align:left; vertical-align:top; }
+  th { background:var(--panel2); font-weight:600; }
+  .toc { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 22px; }
+  .toc ol { margin:8px 0 0; padding-left:22px; }
+  .toc li { margin:4px 0; }
+  .callout { border-left: 4px solid var(--amber); background: #241d0f; padding: 10px 16px;
+    border-radius: 0 8px 8px 0; margin: 16px 0; }
+  .callout.green { border-color: var(--green); background:#0f2014; }
+  .callout.red   { border-color: var(--red);   background:#20100f; }
+  .callout.blue  { border-color: var(--accent); background:#101b26; }
+  .callout b { color:#ffd47f; }
+  .flow { background:#0b0f16; border:1px solid var(--line); border-radius:8px;
+    padding:16px 20px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:13px;
+    line-height:1.7; overflow-x:auto; white-space:pre; color:#9ecbff; }
+  .tag { display:inline-block; font-size:12px; padding:1px 8px; border-radius:999px;
+    border:1px solid var(--line); color:var(--dim); margin-right:6px; }
+  .muted { color: var(--dim); }
+  .file { font-family: ui-monospace, monospace; color: var(--purple); }
+  hr { border:0; border-top:1px solid var(--line); margin:36px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>代码架构逐文件导读</h1>
+  <div class="sub">按目录 → 按文件 → 按函数，把整个程序读懂。<br>
+  配套：<code>guide.html</code> 讲「从零学理论」，本文件讲「按代码读架构」。
+  行号对应当前版本，改代码后会漂移，以函数名为准。</div>
+</header>
+<main>
+
+<div class="toc">
+  <b>目录</b>
+  <ol>
+    <li><a href="#p0">第 0 部分 · 全景（目录树 / 三层 / 一次操作的全流程）</a></li>
+    <li><a href="#p1">第 1 部分 · 浏览器层：<code>web/xr.html</code></a></li>
+    <li><a href="#p2">第 2 部分 · PC 中继：<code>relay/serve.py</code></a></li>
+    <li><a href="#p3">第 3 部分 · 机器人端：<code>robot/</code></a></li>
+    <li><a href="#p4">第 4 部分 · 运维脚本：<code>scripts/</code></a></li>
+    <li><a href="#p5">第 5 部分 · 测试与工具：<code>tests/</code>、<code>tools/</code></a></li>
+    <li><a href="#p6">第 6 部分 · 线程 / 消息 / 时序 / 依赖图</a></li>
+    <li><a href="#p7">第 7 部分 · 想改什么，去读哪</a></li>
+  </ol>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="p0">第 0 部分 · 全景</h2>
+
+<h3>0.1 目录树（每个目录的角色）</h3>
+<pre><code>quest_webxr/
+├── web/xr.html          ① 浏览器里跑（头显/PC 都一样）
+├── relay/serve.py       ② PC 上跑：TLS + WebSocket + TCP 转发
+├── robot/               ③ 机器人上跑
+│   ├── poses.py         · 命名位形（zero / safe）
+│   ├── joint_move.py    · 关节平滑移动（库 + CLI）
+│   └── bridge/          · 伺服桥接（12 个模块，mixin 组合）
+├── scripts/             ④ 机器人上的运维 CLI
+├── tests/               ⑤ 离线验证（假机器人 + 假 WebXR）
+├── tools/               ⑥ PC 端诊断小工具（21 个）
+├── docs/                ⑦ 文档 + ref/（历史）+ archive/（废弃路线）
+├── certs/               自签证书（自动生成）
+├── robot.json           机器人 IP
+└── start_tunnel.ps1     头显 USB 隧道（adb reverse）</code></pre>
+
+<h3>0.2 三层与数据方向</h3>
+<div class="flow">┌──────────────┐  HTTPS/WSS   ┌──────────────┐  TCP :9200   ┌──────────────────┐  gRPC :50051  ┌──────────┐
+│  浏览器       │ ───────────► │  relay        │ ───────────► │  robot.bridge     │ ────────────► │  机械臂   │
+│  web/xr.html │ ◄─────────── │  serve.py     │ ◄─────────── │  (500Hz 伺服)      │ ◄──────────── │  夹爪/头  │
+└──────────────┘  画面/状态    └──────────────┘   状态/画面    └──────────────────┘               └──────────┘
+     读手柄/头显                  原样转发                       位置模式 + 安全机制                 SDK 直连</div>
+
+<p>三条关键约束（决定了为什么是三层）：</p>
+<table>
+  <tr><th>约束</th><th>后果</th></tr>
+  <tr><td>浏览器不能开裸 TCP</td><td>必须有 relay 把 WebSocket 转成 TCP</td></tr>
+  <tr><td>SDK 是 Linux 专用 wheel</td><td>控制程序必须跑在机器人本机</td></tr>
+  <tr><td><code>set_end_pose</code> 要 ≥300Hz</td><td>伺服循环必须在机器人本机（gRPC 走 localhost）</td></tr>
+</table>
+
+<h3>0.3 一次「按住握持 → 手臂动」的全流程</h3>
+<div class="flow">① 你按下握持键
+   │  xr.html: readGamepad() 读到 grip=1 → updateArm() 判定"想接管"
+   ▼
+② updateArm：记录手部基准 p0/q0，发 {"type":"grab","side":"left"}
+   │  → serve.py: Handler 收到 WS 帧 → TcpForwarder.send() → 机器人 :9200
+   ▼
+③ robot.bridge.tcp_input.client_loop 解析 → br.begin_grab("left")
+   │  记下【当前末端位姿】作为 grab 基准
+   ▼
+④ 你移动手，XR 每帧跑 updateArm
+   │  dp = 手现在位置 - p0，经 mapVec() 换到机器人轴 + 低通 + 限速
+   │  发 {"type":"delta","left":{"dp":[...],"dq":[...]}}
+   ▼
+⑤ br.set_delta() 更新 dp/dq
+   ▼
+⑥ servo_loop 每 2ms（500Hz）：
+   │  target = grab + dp          （位置模式：绝对目标，不积分）
+   │  set_end_pose(target) 下发
+   ▼
+⑦ 机械臂控制器内部做 IK + 插值 → 手臂平滑跟上
+   │  同时 reader_loop 100Hz 回读实际位姿
+   ▼
+⑧ 状态行 {"type":"status",...} 每 0.25s 回传 → relay 广播 → 页面 HUD</div>
+
+<!-- ============================================================ -->
+<h2 id="p1">第 1 部分 · 浏览器层：<code>web/xr.html</code></h2>
+
+<p><span class="tag">1494 行</span><span class="tag">单文件</span><span class="tag">无构建</span>
+这是全项目最大的单文件，但结构很规整，按顺序读即可。</p>
+
+<h3>1.1 行号地图（先建立整体印象）</h3>
+<table>
+  <tr><th>行号</th><th>内容</th><th>一句话</th></tr>
+  <tr><td>91</td><td><code>CFG</code></td><td>所有可调参数（增益、限速、阈值）</td></tr>
+  <tr><td>139</td><td><code>MAP</code></td><td>坐标系换轴矩阵</td></tr>
+  <tr><td>163</td><td><code>S</code></td><td>全部运行时状态</td></tr>
+  <tr><td>216</td><td><code>newClutch</code></td><td>离合对象工厂</td></tr>
+  <tr><td>220–250</td><td><code>qMul / axisAngle / m4mul</code></td><td>四元数与矩阵工具</td></tr>
+  <tr><td>253</td><td><code>mapVec</code></td><td>头显位移 → 机器人位移</td></tr>
+  <tr><td>264–302</td><td><code>connectWs / wsSend / releaseAll</code></td><td>WebSocket 通道</td></tr>
+  <tr><td>307</td><td><code>handPinch</code></td><td>裸手捏合（默认关）</td></tr>
+  <tr><td>322</td><td><code>readGamepad</code></td><td>手柄按钮/摇杆解析</td></tr>
+  <tr><td>364</td><td><code>updateArm</code></td><td><b>核心</b>：离合 + 位置增量</td></tr>
+  <tr><td>501</td><td><code>updateAux</code></td><td>夹爪/头/底盘/升降/复位</td></tr>
+  <tr><td>620</td><td><code>onCamFrame</code></td><td>JPEG base64 → 纹理</td></tr>
+  <tr><td>658–748</td><td><code>initGl / bindAttribs</code></td><td>WebGL 初始化</td></tr>
+  <tr><td>750</td><td><code>drawHudTexture</code></td><td>Canvas 2D 画 HUD</td></tr>
+  <tr><td>1036–1143</td><td><code>panelMatrix / render</code></td><td>画相机 + HUD + 手柄方块</td></tr>
+  <tr><td>1148</td><td><code>onFrame</code></td><td><b>XR 主循环</b>（~90Hz）</td></tr>
+  <tr><td>1235</td><td><code>flatLoop</code></td><td>桌面预览（无头显也能测）</td></tr>
+  <tr><td>1335</td><td><code>enterVR</code></td><td>进入沉浸会话</td></tr>
+</table>
+
+<h3>1.2 <code>CFG</code>：所有旋钮都在这里（97–127）</h3>
+<pre><code>const CFG = {
+  SCALE: 1.0,           // 手部 1m -> 末端 1m
+  MAX_ROT: 1.5,         // rad, 单次抓取内允许的最大转角
+  SMOOTH: 0.35,         // 低通系数（越小越平滑越滞后）
+  MAX_RATE: 0.8,        // m/s   末端目标位置最大变化速率
+  MAX_WRATE: 3.0,       // rad/s 末端目标姿态最大变化速率
+  GAP_MS: 120,          // ms    帧间隔超过此值视为会话暂停
+  ENGAGE: 0.50,         // 握持进入 deadman 阈值
+  RELEASE: 0.30,        // 握持松开阈值（迟滞防抖）
+  SEND_HZ: 80,          // 上报频率上限
+  GRIP_MAX: 1.5,        // 夹爪 0..1.5
+  GRIP_TOUCH: 0.35,     // 扳机超过此值才开始操作夹爪
+  LIFT_MAX: 0.78,       // 升降台 m
+  CHASSIS_VMAX: 0.30,   // m/s
+  ...
+};</code></pre>
+<div class="callout"><b>为什么 <code>ENGAGE</code> 和 <code>RELEASE</code> 两个阈值？</b>
+迟滞（hysteresis）：按下需要 0.5、松开要掉到 0.3 以下才算松开，避免在 0.4 附近抖动时离合反复通断。</div>
+
+<h3>1.3 <code>S</code>：全部运行时状态（163–205）</h3>
+<pre><code>const S = {
+  ws, wsOk,                    // 通道
+  session, refSpace, gl, layer,// WebXR / WebGL
+  bot, relayHz,                // 机器人状态 + relay 频率
+  clutch: { left, right },     // 离合：{on, p0, q0}
+  dpOut, dqOut,                // 最新发出手部增量
+  smDp, smDq,                  // 平滑后的增量
+  prevHand,                    // 断帧检测用
+  aux: { grip, lift, head, chassis, ... },  // 外围子系统
+  inputs: { left, right },     // 手柄诊断
+  hudCanvas, hudTex, ...       // HUD 资源
+};</code></pre>
+<p>读代码时把它当「全局变量表」：任何函数里出现 <code>S.xxx</code>，来这里找定义。</p>
+
+<h3>1.4 数学工具（220–261）</h3>
+<pre><code>function qMul(a, b) {            // 四元数乘法 = 组合旋转
+  const [ax, ay, az, aw] = a, [bx, by, bz, bw] = b;
+  return [ aw*bx + ax*bw + ay*bz - az*by, ... ];
+}
+
+function axisAngle(q) {          // 四元数 → 轴 + 角
+  if (w &lt; 0) { x,y,z,w = -x,-y,-z,-w }   // 取最短弧
+  const ang = 2 * Math.atan2(n, w);
+  return [[x/n, y/n, z/n], ang];
+}
+
+function m4mul(a, b) { ... }     // 列主序 4x4 矩阵乘
+const MAP = [[0,0,-1], [-1,0,0], [0,1,0]];   // 头显 → 机器人
+
+function mapVec(v) {             // 换轴：机器人 = [-z, -x, +y]
+  const x = MAP[0][0]*v[0] + MAP[0][1]*v[1] + MAP[0][2]*v[2];
+  ...
+}</code></pre>
+
+<h3>1.5 <code>updateArm</code>：整个页面最核心的函数（364–455）</h3>
+<p>它做三件事：<b>离合判定</b> → <b>算手部增量</b> → <b>平滑+限速</b>。</p>
+<pre><code>function updateArm(side, poseObj, gp) {
+  const st = S.clutch[side];
+  const want = st.on ? (gp.grip &gt; CFG.RELEASE) : (gp.grip &gt; CFG.ENGAGE);
+
+  if (!want) {                        // 松开 = 锁定
+    if (st.on) wsSend({ type: "release", side });
+    st.on = false; S.dpOut[side] = null; ...
+    return;
+  }
+  if (!st.on) {                       // 刚按下 = 解锁，建立基准
+    st.on = true;
+    st.p0 = 当前手部位置;
+    st.q0 = 当前手部姿态;
+    wsSend({ type: "grab", side });   // 让桥接以当前末端为基准
+    return;
+  }
+
+  // 断帧保护：会话暂停恢复时手会跳一下，平移基准抵消
+  if (gap &gt; CFG.GAP_MS) st.p0 += (手现在位置 - 上一帧位置);
+
+  // 位置增量：手的位移直接映射末端位移
+  const dp = [pose.x - st.p0.x, pose.y - st.p0.y, pose.z - st.p0.z];
+  let rawDp = mapVec(dp).map(c =&gt; c * CFG.SCALE);
+
+  // 低通 + 限速
+  smDp = smDp.map((v, i) =&gt; {
+    let step = (rawDp[i] - v) * CFG.SMOOTH;
+    if (step &gt; maxStep) step = maxStep;      // maxStep = MAX_RATE * dt
+    return v + step;
+  });
+  S.dpOut[side] = smDp;
+}</code></pre>
+<div class="callout green"><b>理解要点</b>：这里<strong>没有速度</strong>。手移动多少，末端目标就移动多少；
+速度由机器人控制器自己规划。这就是「位置模式」——它贴合 <code>set_end_pose</code> 的原生语义。</div>
+
+<h3>1.6 <code>updateAux</code>：外围子系统</h3>
+<p>按顺序处理：夹爪 → 头部 → 底盘 → 升降 → 模式按键。</p>
+<pre><code>// 夹爪：只在"解锁（按住握持）"时可用
+for (const side of ["left","right"]) {
+  if (S.clutch[side].on) { A.gripOn[side] = false; continue; }  // 锁定 -> 不动
+  const t = it.trig;
+  if (!A.gripOn[side]) { if (t &lt;= CFG.GRIP_TOUCH) continue; A.gripOn[side] = true; }
+  const v = (CFG.GRIP_INVERT ? t : (1 - t)) * CFG.GRIP_MAX;
+  if (Math.abs(v - A.grip[side]) &gt; 0.10) wsSend({ type: "gripper", ... });
+}
+
+// 头部：头显朝向 → head.pitch/yaw（弧度）
+// 底盘：左摇杆 → chassis.vx/vyaw（随时可用，不绑握持）
+// 升降：右摇杆 Y → lift.pos（积分）
+// 模式按键（updateMode）：长按X 接管→to_safe；短按X 暂停；长按X 回零(reset)；
+//   长按A+B → to_safe；长按A 录制开关；长按B 丢弃录制</code></pre>
+
+<h3>1.7 渲染三件套：相机纹理 / HUD 画布 / 面板</h3>
+<div class="flow">相机帧 (base64 JPEG)  ──atob→ Uint8Array ──createImageBitmap→ 纹理 A
+HUD (Canvas 2D 画线/字) ──────────────────────────────────────→ 纹理 B
+render()：先画 A（不透明、写深度）→ 再画 B（混合、关深度）→ 画手柄方块</div>
+<pre><code>// 750  drawHudTexture：用 Canvas 2D 画整个 HUD（航向带/地平线/双臂/升降/底部）
+// 1036 panelMatrix：把 1x1 单位方片放到眼前 1.00m
+// 1056 render：每只眼一个 viewport，画相机 + HUD + 手柄方块
+gl.viewport(vp.x, vp.y, vp.width, vp.height);
+const proj = view.projectionMatrix;      // 注意：不是 layer.getProjectionMatrix()
+const vmat = view.transform.inverse.matrix;</code></pre>
+<div class="callout red"><b>踩过的坑</b>：HUD 层画完后又「关掉混合再画一遍」，透明区域被当成黑色糊上去，
+把相机画面整块盖掉 —— 症状是「纹理上传成功但头显里看不到画面」。现在固定为：相机不透明先画，HUD 混合后画。</div>
+
+<h3>1.8 <code>onFrame</code>：XR 主循环（1148–1221）</h3>
+<pre><code>function onFrame(time, frame) {
+  session.requestAnimationFrame(onFrame);       // 预约下一帧
+  for (const src of session.inputSources) {
+    const gp = readGamepad(src);                 // 读按键/摇杆
+    if (src.gripSpace) {
+      const pose = frame.getPose(src.gripSpace, S.refSpace);
+      if (pose) { S.controllerPose[side] = pose; updateArm(side, pose.transform, gp); }
+    }
+  }
+  sendDeltas(false);                             // 发 delta（限 80Hz）
+  updateAux(frame, dtf);                         // 外围子系统
+  render(frame, S.gl, S.layer);                  // 画
+  S.frameCount++;
+}</code></pre>
+
+<h3>1.9 <code>enterVR</code>：进入沉浸（1335–1406）</h3>
+<pre><code>const session = await navigator.xr.requestSession("immersive-vr", {
+  requiredFeatures: [],
+  optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"],
+});
+// ⚠ 绝对不要请求 "layers"：会和 XRWebGLLayer(baseLayer) 冲突
+const gl = canvas.getContext("webgl", { xrCompatible: true, ... });
+await gl.makeXRCompatible();
+initGl(gl);
+const layer = new XRWebGLLayer(session, gl);
+session.updateRenderState({ baseLayer: layer });
+S.refSpace = await session.requestReferenceSpace("local-floor");
+session.requestAnimationFrame(onFrame);</code></pre>
+<p>初始化失败时会逐步记录 <code>S.xrStep</code>（requestSession → glContext → makeXRCompatible → …），
+失败时能直接看出卡在哪一步。</p>
+
+<!-- ============================================================ -->
+<h2 id="p2">第 2 部分 · PC 中继：<code>relay/serve.py</code></h2>
+
+<p><span class="tag">≈380 行</span><span class="tag">aiohttp</span>
+职责只有三件：给浏览器 HTTPS 页面、做 WebSocket ↔ TCP 转接、把机器人状态广播给所有页面。
+WebSocket / HTTP / TLS 都交给 <code>aiohttp</code>，不再手写帧编解码。</p>
+
+<h3>2.1 全局常量与路由</h3>
+<pre><code>HERE = .../relay    ROOT = .../quest_webxr    WEB = ROOT / "web"
+ZERO_JSON = '{"left":[0...],"right":[0...]}\n'   # 断连归零用
+
+# aiohttp 路由（注册顺序有意义: 具体路由在前, 通配在后）
+/ws                     WebSocket（页面 &lt;-&gt; 机器人）
+/version                构建号
+/stats                  forwarder 快照
+/xr, /xr.html           注入 __BUILD__ 的页面
+/                       302 -&gt; /xr
+/{path:.*}              静态文件（web/ 下，带目录穿越检查）</code></pre>
+
+<h3>2.2 <code>TcpForwarder</code>：到机器人的长连接（asyncio）</h3>
+<table>
+  <tr><th>方法</th><th>作用</th></tr>
+  <tr><td><code>_run()</code></td><td>协程：<code>asyncio.open_connection</code> 连机器人；断了 1s 重连；<code>readline()</code> 收到行就广播</td></tr>
+  <tr><td><code>_broadcast(line)</code></td><td><code>await ws.send_str(...)</code> 发给所有 WS 客户端（文本帧，页面直接 JSON.parse）</td></tr>
+  <tr><td><code>send(payload)</code></td><td>同步 <code>writer.write()</code>；没连上就丢弃并计数</td></tr>
+  <tr><td><code>zero()</code></td><td>发一帧零速度，不等机器人看门狗</td></tr>
+  <tr><td><code>snapshot()</code></td><td><code>/stats</code> 的数据（含 <code>tcp_target</code>）</td></tr>
+</table>
+<pre><code>async def _run(self):
+    while True:
+        reader, writer = await asyncio.open_connection(*self.addr)
+        self.writer = writer
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                await self._broadcast(line)
+        finally:
+            self.writer = None
+        await asyncio.sleep(1.0)          # 断线 1s 后重连</code></pre>
+
+<h3>2.3 <code>ws_handler</code>：WebSocket 端点</h3>
+<pre><code>async def ws_handler(request):
+    ws = web.WebSocketResponse(heartbeat=30.0)
+    await ws.prepare(request)
+    fwd.clients.add(ws)
+
+    async for msg in ws:                     # aiohttp 负责帧/掩码/分片/ping
+        if msg.type != WSMsgType.TEXT:
+            continue
+        m = json.loads(msg.data)
+        if m.get("type") == "diag":
+            _log_diag(m)                     # 只打印, 不转发
+            continue
+        fwd.send(msg.data.encode())          # 原样转给机器人
+        # 每秒回一条 {"type":"relay","hz":...} 汇报上行频率
+
+    fwd.clients.discard(ws)
+    if not fwd.clients:
+        await fwd.zero()                     # 页面全走 -> 立刻归零
+    return ws</code></pre>
+<div class="callout green"><b>用库的好处</b>：握手、掩码、分片、ping/pong、close 帧、TLS 全部由 <code>aiohttp</code> 处理。
+原来的手写实现只覆盖了「单帧文本」这一种情况，分片和 close 语义都是自己凑的。</div>
+
+<h3>2.4 TLS 与并发</h3>
+<pre><code>ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(str(cert), str(key))
+site = web.TCPSite(runner, args.host, args.port, ssl_context=ctx)
+await site.start()</code></pre>
+<p>TLS 由 asyncio 事件循环处理。原来「握手卡死 accept 循环」的坑在 asyncio 下结构上不存在：
+每条连接是独立协程，握手不会阻塞其它连接。</p>
+<div class="callout"><b>行为变化</b>：<code>http://</code> 不再自动 301 跳到 https —— TLS 监听器上无法先读明文再重定向。
+请直接访问 <code>https://</code>；调试时用 <code>--no-tls</code> 走明文。</div>
+
+<h3>2.5 自签证书与构建号</h3>
+<ul>
+  <li><code>ensure_cert()</code>：证书不存在就自动生成（SAN 里写本机 IP），有 cryptography 就用它，否则退回 openssl。</li>
+  <li><code>build_id(path)</code>：用「文件 mtime + 大小」当版本号，注入 <code>xr.html</code> 的 <code>__BUILD__</code>；
+  页面每 3 秒查 <code>/version</code>，发现变了就刷新 —— 改页面不用手动清缓存。</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="p3">第 3 部分 · 机器人端：<code>robot/</code></h2>
+
+<div class="flow">robot/
+├── poses.py          位形（zero/safe）—— 唯一真相源
+├── joint_move.py     关节平滑移动（库 + CLI）
+└── bridge/
+    ├── config.py       常量
+    ├── math3d.py       四元数/距离/辅助
+    ├── core.py         Bridge：状态 + 生命周期 + 位置接口
+    ├── servo.py        ServoMixin   500Hz 伺服循环
+    ├── reader.py       ReaderMixin  100Hz 读数
+    ├── peripherals.py  AuxMixin     夹爪/头/升降/底盘
+    ├── camera.py       CameraMixin  相机推流
+    ├── reset.py        ResetMixin   reset(to zero) / to_safe
+    ├── status.py       StatusMixin  状态字典
+    ├── tcp_input.py    TCP 协议 + 广播
+    └── main.py         命令行入口</div>
+
+<h3>3.1 <code>robot/poses.py</code>：位形唯一真相源</h3>
+<pre><code>JOINT_LIMITS = {
+    "lower": [-2.792, 0.0, -3.14, -1.57, -1.4, -1.745],
+    "upper": [ 2.792, 3.44, 3.14,  1.57,  1.4,  1.745],
+}
+POSES = {
+    "zero": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "safe": [0.0, 0.90, -0.38, 0.0, 0.0, 0.0],      # 复位目标
+}
+SAFE_JOINTS = POSES["safe"]
+def check_limits(target): ...</code></pre>
+<div class="callout"><b>为什么要单独一个文件？</b>历史上「安全位形」散落在桥接、脚本、文档里各写一份，
+数值对不上，容易改一处漏两处。现在只有这一份。</div>
+
+<h3>3.2 <code>robot/joint_move.py</code>：关节平滑移动（244 行）</h3>
+<p>它同时是<b>库</b>（被 reset / scripts 复用）和 <b>CLI</b>（<code>python3 -m robot.joint_move</code>）。</p>
+<table>
+  <tr><th>函数</th><th>作用</th></tr>
+  <tr><td><code>read_joints(arm)</code></td><td>读 6 个关节角</td></tr>
+  <tr><td><code>smoothstep(t)</code></td><td>缓入缓出 <code>0.5 - 0.5cos(πt)</code></td></tr>
+  <tr><td><code>plan_duration(delta, speed)</code></td><td><code>T = (π/2)·Δ/speed</code>，保证峰值不超 speed</td></tr>
+  <tr><td><code>move(arms, targets, ...)</code></td><td>按 50Hz 连续下发插值目标；带落后保护；返回残差</td></tr>
+  <tr><td><code>goto_pose(host, pose, ...)</code></td><td>连接 → 切关节模式 → move → 切回 END_POSE</td></tr>
+</table>
+<pre><code>def move(arms, targets, speed=0.30, hz=50.0, tol=0.05, lag_abort=0.45,
+         min_duration=0.0, hold_frames=6, stop=None):
+    start = {s: read_joints(arms[s]) for s in arms}
+    tgt   = {s: list(targets.get(s) or start[s]) for s in arms}
+    delta = max(abs(tgt[s][i] - start[s][i]) ...)
+    duration = plan_duration(delta, speed, min_duration)
+    while True:
+        a = smoothstep(el / duration)
+        cmd = {s: [start[s][i] + a*(tgt[s][i]-start[s][i]) ...]}
+        # 每帧检查实测是否落后太多（>lag_abort 就中止）
+        for s in arms: arms[s].set_joint_positions(JointPositions(positions=cmd[s]))
+        if a &gt;= 1.0: break
+        sleep(...)</code></pre>
+<div class="callout red"><b>为什么不能用 <code>set_joint_positions</code> 一次下发？</b>
+它是「直接过去」的，没有插值。历史上一次下发 0.997 rad 导致全速甩、编码器绕圈、
+<code>PosLimitUnrecoverable</code> 锁死。所以必须自己按 50Hz 插值。</div>
+
+<h3>3.3 <code>bridge/config.py</code>：常量（32 行）</h3>
+<pre><code>SERVO_HZ = 500          # 下发频率（标定：≥300Hz，500Hz 到位 93%）
+READ_HZ  = 100
+MAXDEV / MAXDEV_R / HARDDEV   # 位移夹紧（默认 0 = 关）
+WATCHDOG = 0.30         # 看门狗
+PRIME_SEC = 1.2         # 进 END_POSE 后的预热保持
+SIDES = ("left", "right")
+GRIPPER_MAX = 1.5; LIFT_MAX = 0.78
+CHASSIS_VMAX = 0.35; CHASSIS_WMAX = 0.8; CHASSIS_TIMEOUT = 0.40
+CAM_HZ = 8; CAM_W = 480; CAM_Q = 55
+from ..poses import POSES
+SAFE_JOINTS = POSES["safe"]</code></pre>
+<div class="callout"><b>注意</b>：<code>MAXDEV/MAXDEV_R/HARDDEV</code> 会被 <code>main()</code> 按命令行覆盖，
+所以 <code>core.py</code> 里用的是 <code>config.MAXDEV</code>（运行时取值），不能用 <code>from .config import MAXDEV</code>（导入时固化）。</div>
+
+<h3>3.4 <code>bridge/math3d.py</code>：数学工具（54 行）</h3>
+<p><code>q_mul / q_from_rotvec / q_norm / _new_pose / _dist / _sides_of</code>。与 JS 侧一一对应。</p>
+
+<h3>3.5 <code>bridge/core.py</code>：<code>Bridge</code> 类（233 行）</h3>
+<p>核心技巧：<b>用 mixin 组合</b>，<code>Bridge</code> 自己只放状态、生命周期、位置接口。</p>
+<pre><code>class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetMixin):
+
+    def __init__(self, robot, no_home=False):
+        self.arms = {"left": robot.left_arm, "right": robot.right_arm}
+        self.lock = threading.Lock()
+        # 位置模式：抓取基准 + 手部增量
+        self.grab = {s: None for s in SIDES}
+        self.dp   = {s: [0.0]*3 for s in SIDES}
+        self.dq   = {s: [0,0,0,1] for s in SIDES}
+        # 外围子系统 / 实测 / 统计 / 安全 ...
+</code></pre>
+<table>
+  <tr><th>方法</th><th>所在 mixin</th><th>作用</th></tr>
+  <tr><td><code>_read/_store/_snapshot/_fill/_drive</code></td><td>core</td><td>底层读写工具</td></tr>
+  <tr><td><code>prepare</code></td><td>core</td><td>切 SDK/END_POSE 模式、预热 1.2s、记录基准</td></tr>
+  <tr><td><code>run</code></td><td>core</td><td>起 reader/aux/servo 三个线程</td></tr>
+  <tr><td><code>shutdown</code></td><td>core</td><td>停线程、回位、打印残差</td></tr>
+  <tr><td><code>begin_grab/end_grab/set_delta/abort</code></td><td>core</td><td>位置模式对外接口</td></tr>
+  <tr><td><code>servo_loop</code></td><td>servo</td><td>500Hz 下发</td></tr>
+  <tr><td><code>reader_loop</code></td><td>reader</td><td>100Hz 回读</td></tr>
+  <tr><td><code>aux_loop/set_gripper/set_head/set_lift/set_chassis</code></td><td>peripherals</td><td>外围子系统</td></tr>
+  <tr><td><code>cam_loop</code></td><td>camera</td><td>相机推流</td></tr>
+  <tr><td><code>request_reset</code> / <code>request_to_safe</code> / <code>_do_pose_move</code></td><td>reset</td><td>reset=回 zero，to_safe=回 safe</td></tr>
+  <tr><td><code>status_dict/status_line</code></td><td>status</td><td>状态</td></tr>
+</table>
+
+<h3>3.6 <code>bridge/servo.py</code>：500Hz 位置模式（142 行）</h3>
+<pre><code>def servo_loop(self):
+    period = 1.0 / SERVO_HZ
+    while self.running:
+        now = time.perf_counter()
+        dt  = min(max(now - t_prev, 0.0005), 0.02)
+        stale = (now - self.last_input) &gt; WATCHDOG
+        for side in SIDES:
+            p, q, _ = meas[side]
+            aim = self.aim[side]
+            grab, dp, dq = self.grab[side], self.dp[side], self.dq[side]
+
+            if grab is not None:                 # 抓取中：绝对目标
+                tx = grab[0] + dp[0]             # ← 位置模式的核心一行
+                ty = grab[1] + dp[1]
+                tz = grab[2] + dp[2]
+                qn = q_norm(q_mul(grab[3:7], dq))
+                # maxdev 夹紧（默认关）...
+            else:                                # 未抓取：跟随实测（保持）
+                aim[:] = p + q
+
+            self._fill(side, (tx,ty,tz), qn)
+            ok = self.arms[side].set_end_pose(pose)
+        # 记 sent / fail / 失败超限则 abort
+        # 精确 2ms 节拍：nxt += period，落后则重置</code></pre>
+<div class="callout green"><b>整个项目的灵魂</b>：<code>tx = grab + dp</code>。
+不是 <code>measured + v·dt</code>（会掉进 0.7mm 死区不动），也不是 <code>aim += v·dt</code>（停不下来）。
+手移动多少，目标就移动多少；速度交给控制器。</div>
+
+<h3>3.7 <code>bridge/peripherals.py</code>：外围子系统（117 行）</h3>
+<pre><code>def aux_loop(self):
+    while self.running:
+        gd = self.grip_dirty; self.grip_dirty = False
+        if gd and not self.resetting:
+            self.r.left_gripper.set_position(GripperPosition(position=g["left"]))
+            self.r.right_gripper.set_position(GripperPosition(position=g["right"]))
+        if hd and not self.resetting:
+            self.r.head.set_pose(HeadPose(pitch=h[0], yaw=h[1]))
+        elif time.perf_counter() &lt; self.head_until:   # 变化后连发 0.6s
+            self.r.head.set_pose(...)
+        if ld and lp is not None:
+            self.r.lift.set_lift_position(LiftPosition(position=lp))
+        # 底盘：速度指令，0.4s 超时归零
+        if live or chassis_active:
+            if live and not self.chassis_mode_set:
+                self.r.chassis.set_control_mode(...VELOCITY); self.chassis_mode_set = True
+            self.r.chassis.set_velocity(ChassisVelocity(vel_x=vx, vel_y=0.0, vel_yaw=vyaw))
+        # 每 0.5s 回读真实值（status 里报实际，不是指令）
+        if n_aux % 10 == 0: self.aux_actual = {...}</code></pre>
+
+<h3>3.8 <code>bridge/camera.py</code> + <code>h264.py</code>：三路 H.264 推流</h3>
+<p>相机 SDK 只给 JPEG；机器人端用 GStreamer 转 H.264（<code>vah264enc</code> 硬编，<code>x264enc</code> 兜底），
+输出 fragmented MP4 分片，经 JSON(base64) 送到浏览器用 MSE 播放。</p>
+<pre><code># 每路一个管线:
+#   appsrc(jpeg) -> jpegdec -> videoconvert -> videoscale -> vah264enc
+#   -> h264parse -> mp4mux(fragment-duration) -> appsink
+# 实测: left/right 640x480 ~120kbps, head 1920x1080 ~2.5Mbps (5.4fps)
+img = fn()                     # 相机 JPEG
+enc.push(bytes(img.data))      # -> on_chunk(fmp4) -> {"type":"h264","cam":...,"data":...}
+</code></pre>
+<p>浏览器用 <code>SourceBuffer('video/mp4; codecs="avc1.64001e"')</code> 直接播。
+⚠️ mp4mux 的 init 段（ftyp+moov，含 avcC）只发一次，且跨多个 chunk：
+桥接把它拼成一段缓存并补发给每个新客户端，relay 也缓存一份，否则晚连的页面建不出 MSE。
+fMP4 时间戳不一定从 0 开始，播放前要 seek 到 <code>buffered.start(0)</code>。</p>
+<p>背景：优先用 <code>immersive-ar</code>（Quest 上即头显自身相机 passthrough，<code>environmentBlendMode=alpha-blend</code>），
+画面区域清成透明即可露出真实环境；不支持 AR 时回退 <code>immersive-vr</code>（不透明背景）。</p>
+
+<h3>3.9 <code>bridge/reset.py</code>：位形动作（reset / to_safe）</h3>
+<p class="muted">官方回零（整体）是 <code>robot.robot_control.homing()</code>（<code>/xr.sdk.RobotControl/Homing</code>，所有关节回 home）；
+单臂是 <code>left_arm.reset()</code> / <code>right_arm.reset()</code>。我们的 <code>reset</code> 是关节空间回 <code>zero</code>，两者语义不同。</p>
+<pre><code>def request_reset(self):      # reset 永远 = 回 zero
+    return self._start_pose_move(POSES["zero"], "reset")
+
+def request_to_safe(self):    # to_safe = 回 safe
+    return self._start_pose_move(POSES["safe"], "to_safe")
+
+def _do_pose_move(self, target, tag):
+    time.sleep(0.15)                       # 让伺服线程停发
+    r.robot_control.set_manipulator_control_mode(...JOINT_POSITIONS)
+    arms = {"left": r.left_arm, "right": r.right_arm}
+    move(arms, {s: target for s in SIDES},  # 复用 joint_move 的插值
+         speed=0.60, hz=50.0, min_duration=0.3,
+         stop=lambda: not self.running)
+    r.robot_control.set_manipulator_control_mode(...END_POSE)
+    self.resetting = False</code></pre>
+
+<h3>3.10 <code>bridge/status.py</code>：状态字典（67 行）</h3>
+<p><code>status_dict()</code> 返回给页面 HUD 的全部数据：</p>
+<table>
+  <tr><th>键</th><th>含义</th></tr>
+  <tr><td><code>servo_hz / read_hz</code></td><td>两个线程的实测频率</td></tr>
+  <tr><td><code>grabbed</code></td><td>左右是否正在跟手</td></tr>
+  <tr><td><code>dp_mm</code></td><td>手部增量位移（mm）</td></tr>
+  <tr><td><code>aim</code></td><td>下发的绝对目标（mm）= HUD 的「末端坐标」</td></tr>
+  <tr><td><code>aux</code> / <code>aux_actual</code></td><td>指令值 / 机器人实际回读</td></tr>
+  <tr><td><code>stale / abort</code></td><td>看门狗状态 / 中止原因</td></tr>
+  <tr><td><code>joints</code></td><td>6 个关节角</td></tr>
+</table>
+
+<h3>3.11 <code>bridge/tcp_input.py</code>：协议与广播（154 行）</h3>
+<pre><code>def tcp_source(br, port, cam_on=True):
+    srv.listen(4); clients = set()
+    def broadcast(payload): ...          # 发给所有已连接客户端
+    def status_loop():                   # 每 0.25s 广播 status
+    def on_cam(jpeg):                    # 相机帧 base64 后广播
+    def client_loop(conn, addr):         # 解析 JSON 行
+        if mtype == "gripper": br.set_gripper(...)
+        elif mtype == "head":  br.set_head(...)
+        elif mtype == "lift":  br.set_lift(...)
+        elif mtype == "chassis": br.set_chassis(...)
+        elif mtype == "reset": br.request_reset()      # -> zero
+        elif mtype == "to_safe": br.request_to_safe()  # -> safe
+        elif mtype in ("grab","release"): br.begin_grab/end_grab(...)
+        elif mtype == "delta": br.set_delta(...)
+    while br.running: accept() -&gt; 每客户端一个线程</code></pre>
+<p>多客户端支持：页面和调试脚本可以同时连，状态广播给所有人。</p>
+
+<h3>3.12 <code>bridge/main.py</code>：入口（67 行）</h3>
+<pre><code>def main() -&gt; int:
+    args = parse_args()
+    config.MAXDEV = args.maxdev; config.MAXDEV_R = ...; config.HARDDEV = ...
+    robot = connect(args.host)
+    br = Bridge(robot, no_home=args.no_home)
+    br.run()                                  # 起三个线程
+    if args.tcp:
+        threading.Thread(target=tcp_source, args=(br, args.tcp, not args.no_cam)).start()
+    while br.running and not br.abort_reason:
+        time.sleep(period)
+        print(br.status_line())               # 每秒一行日志
+    finally: br.shutdown(home=not args.no_home)
+
+if __name__ == "__main__":
+    sys.exit(main())</code></pre>
+
+<h3>3.13 mixin 组合关系</h3>
+<div class="flow">Bridge
+ ├── StatusMixin      status_dict / status_line
+ ├── ServoMixin       servo_loop          ← 500Hz
+ ├── ReaderMixin      reader_loop         ← 100Hz
+ ├── AuxMixin         aux_loop / set_*    ← 20Hz
+ ├── CameraMixin      cam_loop            ← 8Hz
+ └── ResetMixin       request_reset(to zero) / request_to_safe
+
+所有 mixin 的方法都通过 self 访问同一份状态（self.grab / self.dp / self.lock ...），
+所以拆文件后「调用方式」和拆之前完全一样。</div>
+
+<!-- ============================================================ -->
+<h2 id="p4">第 4 部分 · 运维脚本：<code>scripts/</code></h2>
+
+<table>
+  <tr><th>脚本</th><th>作用</th><th>关键参数</th></tr>
+  <tr><td><code>goto_pose.py</code></td><td>平滑去命名位形（默认 safe）</td><td><code>--side</code>, <code>--speed</code>, <code>--dry-run</code>, <code>--max-step</code></td></tr>
+  <tr><td><code>read_state.py</code></td><td>只读：关节 / 末端 / 电量</td><td><code>--host</code></td></tr>
+  <tr><td><code>to_safe.py</code></td><td>to_safe：双臂回安全位形（safe）</td><td><code>--side</code>, <code>--dry-run</code></td></tr>
+</table>
+
+<pre><code># 三个脚本共同的引导：让 `import robot` 能找到仓库根
+import pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from robot.joint_move import goto_pose
+from robot.poses import POSES</code></pre>
+
+<div class="callout"><b>语义约定</b>：
+<code>reset</code> 永远指<b>回零位</b>（<code>zero</code>），<code>to_safe</code> 指<b>回安全位形</b>（<code>safe</code>）。
+两者都只做平滑关节移动，<b>不碰故障码</b>、不做 homing。</div>
+
+<!-- ============================================================ -->
+<h2 id="p5">第 5 部分 · 测试与工具</h2>
+
+<h3>5.1 <code>tests/xr_cam_repro.py</code>：无头验证台</h3>
+<div class="flow">假 WebXR 设备 (xr_fake_xr.js)  驱动真实 render()/onFrame()
+假机器人 (:9299)               按当前 grab/delta 协议应答
+真实 relay (relay/serve.py)    用 --no-tls 起在随机端口
+Edge headless + CDP            打开 /xr，点 Enter，读回像素</div>
+<p>用途：不需要头显、不需要真机，就能验证「页面 → relay → 桥接协议」这条链，并且能截图。</p>
+
+<h3>5.2 <code>tests/_stub/x2robot/</code>：假 SDK</h3>
+<p>只提供名字和构造参数，让 <code>robot.bridge</code> 在 Windows 上能被 import/装配测试。
+不能连真机，但能测：模块导入、Mixin 装配、<code>move()</code> 插值收敛、<code>check_limits</code>。</p>
+
+<h3>5.3 <code>tools/</code>：PC 端诊断（21 个）</h3>
+<table>
+  <tr><th>类别</th><th>工具</th></tr>
+  <tr><td>部署/运维</td><td><code>put.py</code>（单文件上传）、<code>ssh_run.py</code>（远程执行）</td></tr>
+  <tr><td>桥接状态</td><td><code>tcp_status.py</code>（只读 :9200）、<code>aux_test.py</code>（逐项验外围）、<code>cam_ws_check.py</code>（数相机帧）</td></tr>
+  <tr><td>机器人诊断</td><td><code>joint_read.py</code>、<code>tf_pose.py</code>、<code>peek.py</code></td></tr>
+  <tr><td>ROS 诊断</td><td><code>rosapi_query.py</code>、<code>rosbridge_probe/sniff/types/listen.py</code>、<code>svc_list.py</code>、<code>srv_details.py</code></td></tr>
+  <tr><td>页面测试</td><td><code>cdp_bench/shot/eval.py</code>、<code>xr_page_test.py</code>（带真机安全闸门）</td></tr>
+  <tr><td>标定</td><td><code>vr_record.py</code>（录官方 VR 输入面）</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="p6">第 6 部分 · 线程 / 消息 / 时序 / 依赖</h2>
+
+<h3>6.1 线程总表</h3>
+<table>
+  <tr><th>进程</th><th>线程</th><th>频率</th><th>职责</th></tr>
+  <tr><td rowspan="4">浏览器</td><td>XR 帧循环 <code>onFrame</code></td><td>~90Hz</td><td>读输入 → updateArm/updateAux → render</td></tr>
+  <tr><td><code>checkVersion</code></td><td>0.33Hz</td><td>查构建号</td></tr>
+  <tr><td>WebSocket 回调</td><td>事件</td><td>收 status/frame</td></tr>
+  <tr><td><code>drawHudTexture</code></td><td>8Hz</td><td>重画 HUD 画布</td></tr>
+  <tr><td rowspan="3">PC</td><td><code>TcpForwarder._connector</code></td><td>重连</td><td>维护到机器人 TCP</td></tr>
+  <tr><td><code>TcpForwarder._reader</code></td><td>事件</td><td>机器人行 → 广播</td></tr>
+  <tr><td>每条 WS/HTTP 连接</td><td>—</td><td>独立线程</td></tr>
+  <tr><td rowspan="4">机器人</td><td><code>servo_loop</code></td><td>500Hz</td><td>位置模式下发</td></tr>
+  <tr><td><code>reader_loop</code></td><td>100Hz</td><td>回读位姿/关节</td></tr>
+  <tr><td><code>aux_loop</code></td><td>20Hz</td><td>夹爪/头/升降/底盘</td></tr>
+  <tr><td><code>cam_loop</code> + TCP 客户端</td><td>8Hz / 事件</td><td>相机推流 / 收指令</td></tr>
+</table>
+
+<h3>6.2 消息类型表（relay 转发的 JSON 行）</h3>
+<table>
+  <tr><th>方向</th><th>type</th><th>字段</th><th>谁处理</th></tr>
+  <tr><td rowspan="8">页面 → 机器人</td><td><code>grab</code></td><td><code>side</code></td><td><code>begin_grab</code></td></tr>
+  <tr><td><code>delta</code></td><td><code>left/right: {dp[3], dq[4]}</code></td><td><code>set_delta</code></td></tr>
+  <tr><td><code>release</code></td><td><code>side</code></td><td><code>end_grab</code></td></tr>
+  <tr><td><code>gripper</code></td><td><code>left, right</code></td><td><code>set_gripper</code></td></tr>
+  <tr><td><code>head</code></td><td><code>pitch, yaw</code>（弧度）</td><td><code>set_head</code></td></tr>
+  <tr><td><code>lift</code></td><td><code>pos</code>（m）</td><td><code>set_lift</code></td></tr>
+  <tr><td><code>chassis</code></td><td><code>vx, vyaw</code></td><td><code>set_chassis</code></td></tr>
+  <tr><td><code>reset</code></td><td>—</td><td><code>request_reset</code>（回 zero）</td></tr>
+  <tr><td><code>to_safe</code></td><td>—</td><td><code>request_to_safe</code>（回 safe）</td></tr>
+  <tr><td rowspan="2">机器人 → 页面</td><td><code>status</code></td><td>见 3.10</td><td>HUD</td></tr>
+  <tr><td><code>frame</code></td><td><code>jpeg: base64</code></td><td>相机纹理</td></tr>
+</table>
+
+<h3>6.3 依赖图（谁 import 谁）</h3>
+<div class="flow">机器人端
+  robot/bridge/main.py
+    ├── config.py ──► robot/poses.py
+    ├── core.py
+    │    ├── math3d.py ──► config.py
+    │    ├── servo.py    ──► config, math3d
+    │    ├── reader.py   ──► config
+    │    ├── peripherals.py ──► config
+    │    ├── camera.py   ──► config
+    │    ├── reset.py    ──► config, robot/joint_move.py, robot/poses.py
+    │    └── status.py   ──► config, math3d
+    └── tcp_input.py ──► config, math3d
+
+  robot/joint_move.py ──► robot/poses.py
+  scripts/*.py ──► robot/joint_move.py, robot/poses.py</div>
+<p class="muted">没有循环依赖；<code>poses.py</code> 是最底层，不 import 任何项目内模块。</p>
+
+<h3>6.4 一次 delta 的时序</h3>
+<div class="flow">浏览器                 relay                机器人 tcp_input         servo_loop(500Hz)
+  │  {"type":"delta"}     │                       │                        │
+  ├─────────────────────►│  sendall + "\n"        │                        │
+  │                      ├──────────────────────►│ client_loop 解析        │
+  │                      │                       ├─ set_delta(dp, dq)     │
+  │                      │                       │   self.dp = dp  ────────┤ 每 2ms 读一次
+  │                      │                       │                        ├ target = grab+dp
+  │                      │                       │                        ├ set_end_pose(target)
+  │  {"type":"status"}    │                       │                        │
+  │◄─────────────────────┤◄──────────────────────┤ status_loop 每 0.25s    │</div>
+
+<!-- ============================================================ -->
+<h2 id="p7">第 7 部分 · 想改什么，去读哪</h2>
+
+<table>
+  <tr><th>需求</th><th>读/改</th></tr>
+  <tr><td>改 HUD 布局/文字</td><td><code>web/xr.html</code> 的 <code>drawHudTexture</code>（750 行起）</td></tr>
+  <tr><td>改手柄按键映射</td><td><code>web/xr.html</code> 的 <code>readGamepad</code>（322）+ <code>updateArm</code>（364）</td></tr>
+  <tr><td>改夹爪方向/量程</td><td><code>CFG.GRIP_INVERT / GRIP_MAX</code>（xr.html）+ <code>bridge/config.py</code></td></tr>
+  <tr><td>改控制灵敏度/平滑</td><td><code>CFG.SMOOTH / MAX_RATE / SCALE</code>（xr.html）</td></tr>
+  <tr><td>改协议（加新指令）</td><td><code>bridge/tcp_input.py</code> 的 <code>client_loop</code> + <code>web/xr.html</code> 的 <code>wsSend</code></td></tr>
+  <tr><td>改伺服频率</td><td><code>bridge/config.py</code> 的 <code>SERVO_HZ</code>（注意 500Hz 有标定依据）</td></tr>
+  <tr><td>改安全阈值</td><td><code>bridge/config.py</code> 的 <code>WATCHDOG / MAXDEV / HARDDEV</code></td></tr>
+  <tr><td>加新位形</td><td><code>robot/poses.py</code> 的 <code>POSES</code>（加一行即可，所有脚本自动支持）</td></tr>
+  <tr><td>改相机画质/帧率</td><td><code>bridge/config.py</code> 的 <code>CAM_HZ / CAM_W / CAM_Q</code></td></tr>
+  <tr><td>改页面路由/端口</td><td><code>relay/serve.py</code> 的 <code>ROUTES</code> 与 <code>main()</code></td></tr>
+</table>
+
+<hr>
+<p class="muted">本导读对应 2026-11-29 重构后的版本：<code>web/</code>、<code>relay/</code>、<code>robot/</code>、<code>scripts/</code>。
+行号会随改动漂移，函数名与结构相对稳定。理论部分见 <code>guide.html</code>，总梳理见 <code>MIGRATION.md</code>。</p>
+
+</main>
+</body>
+</html>

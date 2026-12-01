@@ -1,0 +1,8 @@
+# PC 端依赖:  pip install -r requirements.txt
+aiohttp>=3.9        # relay: HTTPS + WebSocket + TCP 转发
+cryptography>=41    # relay: 自动签发自签证书（没有 certs/ 时必需）
+paramiko>=3         # tools/put.py、tools/ssh_run.py、数采 tar 下载/删除
+
+# 机器人端（在机器人上装，PC 不用装）：
+#   x2robot==1.1.2   （官方 manylinux wheel，见 docs/PROJECT.md §2）
+#   Pillow           （相机降采样用；机器人系统 Python 已自带 10.2.0）

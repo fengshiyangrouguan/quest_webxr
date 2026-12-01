@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>X2 Quest → rosbridge 控制台</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         background:#0b0d10; color:#e6edf3; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 18px 20px 40px; }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  .sub { color:#8b96a5; font-size:13px; line-height:1.6; margin-bottom:16px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  button { background:#2f81f7; color:#fff; border:0; border-radius:9px;
+           padding:11px 18px; font-size:15px; font-weight:600; cursor:pointer; }
+  button:disabled { background:#30363d; color:#8b949e; cursor:not-allowed; }
+  button.danger { background:#da3633; }
+  button.ghost { background:#21262d; border:1px solid #30363d; }
+  label.chk { display:flex; gap:8px; align-items:center; font-size:13px; color:#c9d1d9;
+              background:#161b22; border:1px solid #30363d; padding:9px 12px; border-radius:8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-top:10px; }
+  td { padding:5px 6px; border-bottom:1px solid #1d232c; vertical-align:top; }
+  td:first-child { color:#8b96a5; width:38%; }
+  .ok { color:#3fb950; } .bad { color:#f85149; } .warn { color:#d29922; }
+  code { background:#1b212a; padding:1px 5px; border-radius:4px; font-size:12px; }
+  .banner { padding:12px 16px; border-radius:10px; font-size:14px; margin-bottom:14px; font-weight:600; }
+  .banner.dry { background:#1f2a37; border:1px solid #2d4a63; color:#9fd0ff; }
+  .banner.live { background:#4a1010; border:1px solid #a03434; color:#ffb3b3; }
+  pre { background:#0d1117; border:1px solid #232a35; border-radius:8px; padding:10px;
+        font-size:12px; max-height:150px; overflow:auto; }
+  .keys { font-size:12px; color:#8b96a5; line-height:1.8; }
+  kbd { background:#21262d; border:1px solid #30363d; border-bottom-width:2px;
+        border-radius:4px; padding:1px 6px; font-family:inherit; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>X2 Quest → rosbridge 控制台</h1>
+  <div class="sub">
+    直接向机器人 rosbridge 发布 <code>PoseStamped</code>，取代官方 <code>xr_vr_driver_ros_node</code>。
+    不需要 x2robot SDK，不需要 PC 桥接。
+  </div>
+
+  <div id="banner" class="banner dry">演练模式：只发到 /quest_webxr/*，机器人不会动</div>
+
+  <div class="row">
+    <button id="btnXR" disabled>进入 WebXR</button>
+    <button id="btnDead" class="ghost">Deadman：松开</button>
+    <button id="btnHome" class="ghost">回初始位</button>
+  </div>
+
+  <div class="row">
+    <label class="chk"><input type="checkbox" id="live" /> 允许发到真实话题 /vr/cmd/*</label>
+    <label class="chk"><input type="checkbox" id="pubOn" checked /> 开始发布</label>
+  </div>
+
+  <table>
+    <tr><td>rosbridge</td><td id="s-ws" class="warn">连接中…</td></tr>
+    <tr><td>目标话题</td><td id="s-topic">—</td></tr>
+    <tr><td>WebXR</td><td id="s-xr" class="warn">检测中…</td></tr>
+    <tr><td>输入源</td><td id="s-input">键盘（WASD/QE + 方向键）</td></tr>
+    <tr><td>Deadman</td><td id="s-dead" class="bad">未按下（不会发布目标）</td></tr>
+    <tr><td>发布频率</td><td id="s-rate">0.0 Hz</td></tr>
+    <tr><td>左臂目标</td><td id="s-left">—</td></tr>
+    <tr><td>右臂目标</td><td id="s-right">—</td></tr>
+    <tr><td>限速</td><td id="s-slew">—</td></tr>
+  </table>
+
+  <div class="keys" style="margin-top:14px">
+    <b>键盘演练</b>：<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 平移，
+    <kbd>Q</kbd><kbd>E</kbd> 升/降，<kbd>↑</kbd><kbd>↓</kbd> 俯仰，
+    <kbd>←</kbd><kbd>→</kbd> 偏航，<kbd>空格</kbd> 按住作为 deadman。
+  </div>
+
+  <pre id="log"></pre>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const log = (m) => {
+  const el = $("log");
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${m}\n` + el.textContent;
+  if (el.textContent.length > 5000) el.textContent = el.textContent.slice(0, 5000);
+};
+
+const qs = new URLSearchParams(location.search);
+const HOST = qs.get("host") || "192.168.40.10";
+const PORT = parseInt(qs.get("port") || "9090", 10);
+const FRAME = qs.get("frame") || "world";        // 待录制确认
+const RATE_HZ = parseFloat(qs.get("rate") || "30");
+const MAX_LIN = parseFloat(qs.get("maxlin") || "0.25");   // m/s
+const MAX_ANG = parseFloat(qs.get("maxang") || "90");     // deg/s
+
+const TOPIC_REAL = {
+  left:  "/vr/cmd/left_pose_world",
+  right: "/vr/cmd/right_pose_world",
+  head:  "/vr/cmd/head_pose_world",
+};
+const TOPIC_DRY = {
+  left:  "/quest_webxr/left_pose",
+  right: "/quest_webxr/right_pose",
+  head:  "/quest_webxr/head_pose",
+};
+
+const S = {
+  ws: null, live: false, publishing: true,
+  deadman: false, xr: null, refSpace: null,
+  target: { left: mkPose(), right: mkPose() },
+  current: { left: mkPose(), right: mkPose() },
+  keys: Object.create(null),
+  sent: 0, lastRateT: 0, rate: 0, lastTick: 0,
+};
+
+function mkPose() {
+  return { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 } };
+}
+
+// ---------------------------------------------------------------- 四元数
+function qMul(a, b) {
+  return {
+    x: a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
+    y: a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
+    z: a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w,
+    w: a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z,
+  };
+}
+function qNorm(q) {
+  const n = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+  return { x: q.x/n, y: q.y/n, z: q.z/n, w: q.w/n };
+}
+function qAxisAngle(axis, deg) {
+  const r = deg * Math.PI / 180 / 2;
+  const s = Math.sin(r);
+  return { x: axis[0]*s, y: axis[1]*s, z: axis[2]*s, w: Math.cos(r) };
+}
+function qAngleDeg(a, b) {
+  const d = Math.min(1, Math.abs(a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w));
+  return 2 * Math.acos(d) * 180 / Math.PI;
+}
+function qSlerp(a, b, t) {
+  let d = a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
+  let bb = { ...b };
+  if (d < 0) { d = -d; bb = { x:-b.x, y:-b.y, z:-b.z, w:-b.w }; }
+  if (d > 0.9995) {
+    return qNorm({ x: a.x + t*(bb.x-a.x), y: a.y + t*(bb.y-a.y),
+                   z: a.z + t*(bb.z-a.z), w: a.w + t*(bb.w-a.w) });
+  }
+  const th = Math.acos(d), s = Math.sin(th);
+  const wa = Math.sin((1-t)*th)/s, wb = Math.sin(t*th)/s;
+  return qNorm({ x: a.x*wa+bb.x*wb, y: a.y*wa+bb.y*wb, z: a.z*wa+bb.z*wb, w: a.w*wa+bb.w*wb });
+}
+
+// ---------------------------------------------------------------- rosbridge
+$("s-topic").textContent = (S.live ? TOPIC_REAL.left : TOPIC_DRY.left) + " …";
+
+function connect() {
+  const ws = new WebSocket(`ws://${HOST}:${PORT}`);
+  S.ws = ws;
+  ws.onopen = () => { $("s-ws").textContent = `✔ ws://${HOST}:${PORT}`; $("s-ws").className = "ok"; log("rosbridge 已连接"); };
+  ws.onclose = () => { $("s-ws").textContent = "✘ 断开，2s 重连"; $("s-ws").className = "bad"; setTimeout(connect, 2000); };
+  ws.onerror = () => { $("s-ws").className = "bad"; };
+  ws.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.op === "status" && m.msg && typeof m.msg === "string" && m.msg.includes("error")) log("rosbridge: " + m.msg);
+  };
+}
+connect();
+
+function publishPose(side, pose) {
+  if (!S.ws || S.ws.readyState !== WebSocket.OPEN) return;
+  const topic = (S.live ? TOPIC_REAL : TOPIC_DRY)[side];
+  const msg = {
+    op: "publish",
+    topic,
+    msg: {
+      header: { stamp: { sec: Math.floor(Date.now()/1000), nanosec: (Date.now()%1000)*1e6 }, frame_id: FRAME },
+      pose: {
+        position: { x: pose.p.x, y: pose.p.y, z: pose.p.z },
+        orientation: pose.q,
+      },
+    },
+  };
+  if (side === "left") {   // 一次性把两臂都发出去, 避免半双工节流
+    S.ws.send(JSON.stringify(msg));
+    const r = (S.live ? TOPIC_REAL : TOPIC_DRY).right;
+    S.ws.send(JSON.stringify({ ...msg, topic: r, msg: { ...msg.msg,
+      pose: { position: { x: S.target.right.p.x, y: S.target.right.p.y, z: S.target.right.p.z },
+              orientation: S.target.right.q } } }));
+    S.sent += 2;
+  }
+}
+
+// ---------------------------------------------------------------- 限速 + 主循环
+function clampStep(cur, target, dt) {
+  const d = { x: target.p.x-cur.p.x, y: target.p.y-cur.p.y, z: target.p.z-cur.p.z };
+  const dist = Math.hypot(d.x, d.y, d.z);
+  const maxD = MAX_LIN * dt;
+  let np;
+  if (dist > maxD && maxD > 0) {
+    const k = maxD / dist;
+    np = { x: cur.p.x + d.x*k, y: cur.p.y + d.y*k, z: cur.p.z + d.z*k };
+  } else np = { ...target.p };
+  const ang = qAngleDeg(cur.q, target.q);
+  const maxA = MAX_ANG * dt;
+  const nq = ang > maxA ? qSlerp(cur.q, target.q, maxA / ang) : target.q;
+  return { p: np, q: qNorm(nq) };
+}
+
+function tick() {
+  requestAnimationFrame(tick);
+  const now = performance.now();
+  const dt = S.lastTick ? Math.min(0.1, (now - S.lastTick) / 1000) : 0.016;
+  S.lastTick = now;
+
+  // 键盘演练: 目标持续移动
+  const cam = 1.0 * dt;
+  const sp = 0.35 * dt;
+  const k = S.keys;
+  if (!S.xr) {
+    const t = S.target.left;
+    if (k["w"]) t.p.x += sp;
+    if (k["s"]) t.p.x -= sp;
+    if (k["a"]) t.p.y += sp;
+    if (k["d"]) t.p.y -= sp;
+    if (k["q"]) t.p.z += sp;
+    if (k["e"]) t.p.z -= sp;
+    if (k["arrowup"])    t.q = qNorm(qMul(t.q, qAxisAngle([0,1,0],  60*cam)));
+    if (k["arrowdown"])  t.q = qNorm(qMul(t.q, qAxisAngle([0,1,0], -60*cam)));
+    if (k["arrowleft"])  t.q = qNorm(qMul(t.q, qAxisAngle([0,0,1],  60*cam)));
+    if (k["arrowright"]) t.q = qNorm(qMul(t.q, qAxisAngle([0,0,1], -60*cam)));
+    S.target.right = { p: { ...t.p }, q: { ...t.q } };
+  }
+
+  // 限速逼近
+  S.current.left = clampStep(S.current.left, S.target.left, dt);
+  S.current.right = clampStep(S.current.right, S.target.right, dt);
+
+  $("s-left").textContent = `x=${S.current.left.p.x.toFixed(3)} y=${S.current.left.p.y.toFixed(3)} z=${S.current.left.p.z.toFixed(3)}`;
+  $("s-right").textContent = `x=${S.current.right.p.x.toFixed(3)} y=${S.current.right.p.y.toFixed(3)} z=${S.current.right.p.z.toFixed(3)}`;
+
+  // 发布: 只有 deadman 按下才发
+  const interval = 1000 / RATE_HZ;
+  if (S.deadman && S.publishing && now - (S.lastPub || 0) >= interval) {
+    S.lastPub = now;
+    publishPose("left", S.current.left);
+  }
+
+  // 频率统计
+  if (now - S.lastRateT > 1000) {
+    S.rate = S.sent; S.sent = 0; S.lastRateT = now;
+    $("s-rate").textContent = `${S.rate} Hz`;
+  }
+}
+
+// ---------------------------------------------------------------- 输入
+window.addEventListener("keydown", (e) => {
+  const key = e.key.toLowerCase();
+  S.keys[key] = true;
+  if (key === " ") { e.preventDefault(); setDeadman(true); }
+});
+window.addEventListener("keyup", (e) => {
+  const key = e.key.toLowerCase();
+  S.keys[key] = false;
+  if (key === " ") { e.preventDefault(); setDeadman(false); }
+});
+
+function setDeadman(on) {
+  S.deadman = on;
+  $("s-dead").textContent = on ? "已按下（发布中）" : "未按下（不会发布目标）";
+  $("s-dead").className = on ? "ok" : "bad";
+  $("btnDead").textContent = on ? "Deadman：按下" : "Deadman：松开";
+}
+
+$("btnDead").addEventListener("click", () => setDeadman(!S.deadman));
+$("btnHome").addEventListener("click", () => {
+  S.target.left = mkPose(); S.target.right = mkPose();
+  log("目标已归零（会在限速下缓慢回中）");
+});
+
+$("live").addEventListener("change", (e) => {
+  S.live = e.target.checked;
+  const b = $("banner");
+  if (S.live) {
+    b.className = "banner live";
+    b.textContent = "★ LIVE：正在发到 /vr/cmd/*_pose_world，按下 deadman 机器人就会动。确认周围无人、急停在手边。";
+  } else {
+    b.className = "banner dry";
+    b.textContent = "演练模式：只发到 /quest_webxr/*，机器人不会动";
+  }
+  $("s-topic").textContent = (S.live ? TOPIC_REAL.left : TOPIC_DRY.left) + " …";
+  log(S.live ? "已切到 LIVE" : "已切回演练模式");
+});
+
+$("pubOn").addEventListener("change", (e) => { S.publishing = e.target.checked; });
+
+// ---------------------------------------------------------------- WebXR
+async function checkXR() {
+  if (!navigator.xr) {
+    $("s-xr").textContent = "✘ 无 navigator.xr（需 HTTPS 或 localhost）";
+    $("s-xr").className = "bad";
+    return;
+  }
+  try {
+    const ok = await navigator.xr.isSessionSupported("immersive-vr");
+    $("s-xr").textContent = ok ? "✔ immersive-vr" : "✘ 不支持";
+    $("s-xr").className = ok ? "ok" : "bad";
+    $("btnXR").disabled = !ok;
+  } catch (e) {
+    $("s-xr").textContent = "✘ " + e.message;
+    $("s-xr").className = "bad";
+  }
+}
+
+$("btnXR").addEventListener("click", async () => {
+  try {
+    const session = await navigator.xr.requestSession("immersive-vr", {
+      requiredFeatures: ["local-floor"],
+      optionalFeatures: ["hand-tracking", "bounded-floor"],
+    });
+    S.xr = session;
+    const gl = document.createElement("canvas").getContext("webgl", { xrCompatible: true });
+    await gl.makeXRCompatible();
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    S.refSpace = await session.requestReferenceSpace("local-floor");
+    session.addEventListener("end", () => { S.xr = null; setDeadman(false); log("XR 结束"); });
+
+    const loop = (t, frame) => {
+      session.requestAnimationFrame(loop);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+      gl.clearColor(0.06, 0.08, 0.1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      for (const src of session.inputSources) {
+        const side = src.handedness;
+        if (side !== "left" && side !== "right") continue;
+        const space = src.gripSpace || src.targetRaySpace;
+        if (!space) continue;
+        const pose = frame.getPose(space, S.refSpace);
+        if (!pose) continue;
+        // 手部位姿 → 目标（比例缩放后直接映射, 实际需按录制的 frame 约定做刚体变换）
+        S.target[side].p = {
+          x: pose.transform.position.x,
+          y: pose.transform.position.y,
+          z: pose.transform.position.z,
+        };
+        const o = pose.transform.orientation;
+        S.target[side].q = { x: o.x, y: o.y, z: o.z, w: o.w };
+        const gp = src.gamepad;
+        if (gp && gp.axes && gp.axes.length > 3 && gp.axes[3] > 0.15) setDeadman(true);
+        else if (gp && (!gp.axes || gp.axes[3] <= 0.15)) setDeadman(false);
+      }
+    };
+    session.requestAnimationFrame(loop);
+    $("s-input").textContent = "WebXR 手柄";
+    log("WebXR 会话已开始");
+  } catch (e) {
+    log("进入 WebXR 失败: " + e.message);
+  }
+});
+
+checkXR();
+requestAnimationFrame(tick);
+window.addEventListener("beforeunload", () => S.ws && S.ws.close());
+</script>
+</body>
+</html>

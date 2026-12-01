@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>XSquare 机器人控制台</title>
+<style>
+  :root {
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --line:#2b3341;
+    --ink:#e6edf3; --dim:#8b96a5; --accent:#4ea1ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --mono:ui-monospace,Consolas,monospace;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,"Segoe UI","Noto Sans SC","Microsoft YaHei",sans-serif; }
+  .app { display:flex; min-height:100vh; }
+  .side { width:220px; flex:0 0 220px; background:var(--panel);
+    border-right:1px solid var(--line); padding:18px 12px; display:flex; flex-direction:column; }
+  .brand { font-size:17px; font-weight:700; padding:6px 10px 18px; }
+  .nav { display:block; width:100%; text-align:left; background:none; border:0;
+    color:var(--dim); padding:10px 12px; border-radius:8px; font-size:14px;
+    cursor:pointer; margin-bottom:4px; }
+  .nav:hover { background:var(--panel2); color:var(--ink); }
+  .nav.active { background:var(--panel2); color:var(--accent); font-weight:600; }
+  .side-foot { margin-top:auto; padding:10px; font-size:12px; color:var(--dim); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
+  .dot.ok { background:var(--green); } .dot.bad { background:var(--red); }
+  main { flex:1; padding:18px 22px 60px; min-width:0; }
+  .top { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+  .pill { background:var(--panel); border:1px solid var(--line); border-radius:999px;
+    padding:5px 12px; font-size:13px; color:var(--dim); }
+  .pill b { color:var(--ink); font-variant-numeric:tabular-nums; }
+  .tab { display:none; } .tab.active { display:block; }
+  .grid-3 { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
+  .grid-2 { display:grid; grid-template-columns:1fr 1.3fr; gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .card h3 { margin:0 0 10px; font-size:14px; color:var(--accent); font-weight:600; }
+  .kv { display:flex; justify-content:space-between; font-size:13px; padding:3px 0; color:var(--dim); }
+  .kv b { color:var(--ink); font-family:var(--mono); font-weight:500; }
+  .bar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:16px 0; }
+  .btn { background:var(--panel2); border:1px solid var(--line); color:var(--ink);
+    padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; }
+  .btn:hover { border-color:var(--accent); }
+  .btn.danger { border-color:#5c2b2b; color:#ffb3ae; }
+  .btn.danger:hover { background:#3a1717; }
+  .btn.rec { border-color:#2d5a35; color:#9fe6a8; }
+  .btn.rec.off { background:#3a1517; border-color:#5c2b2b; color:#ffb3ae; }
+  .mode { font-size:13px; color:var(--dim); display:flex; gap:12px; align-items:center; }
+  .mode label { display:flex; gap:5px; align-items:center; cursor:pointer; }
+  .cams { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+  .cam { background:#000; border:1px solid var(--line); border-radius:10px;
+    position:relative; overflow:hidden; aspect-ratio:4/3; }
+  .cam video { width:100%; height:100%; object-fit:contain; display:block; }
+  .cam span { position:absolute; left:8px; top:6px; font-size:12px; color:#fff;
+    background:rgba(0,0,0,.5); padding:1px 7px; border-radius:6px; }
+  .cam .fps { position:absolute; right:8px; bottom:6px; font-size:11px;
+    color:#9fe6a8; font-family:var(--mono); background:rgba(0,0,0,.5);
+    padding:1px 6px; border-radius:6px; }
+  .stats { margin-top:14px; font-size:13px; color:var(--dim); font-family:var(--mono); }
+  .keys { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:14px 16px; font-size:14px; line-height:2; }
+  .keys table { border-collapse:collapse; margin-top:4px; }
+  .keys td { padding:2px 18px 2px 0; border:0; vertical-align:top; }
+  .keys td:first-child { color:var(--dim); white-space:nowrap; }
+  .keys kbd { background:var(--panel2); border:1px solid var(--line); border-bottom-width:2px;
+    border-radius:5px; padding:1px 7px; font-family:var(--mono); font-size:12px; }
+  .part-btn { background:var(--panel2); border:1px solid var(--line); color:var(--dim);
+    padding:8px 16px; border-radius:8px; cursor:pointer; font-size:13px; }
+  .part-btn:hover { border-color:var(--accent); color:var(--ink); }
+  .part-btn.active { background:#12324f; border-color:var(--accent); color:#cfe6ff;
+    font-weight:600; }
+  .hint { color:var(--dim); font-size:13px; margin-top:10px; }
+  label.f { display:block; margin:9px 0; font-size:13px; color:var(--dim); }
+  label.f input { display:block; width:100%; margin-top:4px; background:var(--panel2);
+    border:1px solid var(--line); color:var(--ink); padding:8px 10px;
+    border-radius:8px; font-family:var(--mono); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:600; }
+  td .btn { padding:3px 9px; font-size:12px; }
+  .empty { color:var(--dim); font-size:13px; padding:12px 0; }
+  .flash { color:var(--amber); font-size:13px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">XSquare 控制台</div>
+    <button class="nav active" data-tab="status">① 状态 / 数采</button>
+    <button class="nav" data-tab="control">② 机器人控制</button>
+    <button class="nav" data-tab="data">③ 数采设置</button>
+    <div class="side-foot">
+      <div id="ws-state"><span class="dot bad"></span>WS 未连接</div>
+      <div style="margin-top:8px"><a href="/xr" target="_blank" style="color:var(--accent)">打开 VR 页面 →</a></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="top">
+      <div class="pill">链路 <b id="p-link">--</b></div>
+      <div class="pill">机器人 <b id="p-tcp">--</b></div>
+      <div class="pill">伺服 <b id="p-servo">--</b></div>
+      <div class="pill">数采 <b id="p-rec">--</b></div>
+      <div class="pill"><b id="p-clock">--</b></div>
+    </div>
+
+    <!-- ================= 工作区 1 ================= -->
+    <section id="tab-status" class="tab active">
+      <div class="grid-3">
+        <div class="card"><h3>左臂</h3><div id="arm-left"></div></div>
+        <div class="card"><h3>右臂</h3><div id="arm-right"></div></div>
+        <div class="card"><h3>设备 / 连接</h3><div id="devices"></div></div>
+      </div>
+
+      <div class="bar">
+        <button id="btn-reset" class="btn">回零位 (reset)</button>
+        <button id="btn-safe" class="btn">安全位 (to_safe)</button>
+        <button id="btn-estop" class="btn danger">急停</button>
+        <button id="btn-record" class="btn rec">进入数采</button>
+        <span class="mode">头部控制：
+          <label><input type="radio" name="headmode" value="headset" checked> 头显控制模式</label>
+          <label><input type="radio" name="headmode" value="stick"> 手柄控制模式 (按住 Y + 右摇杆)</label>
+        </span>
+      </div>
+      <div id="headmode-note" class="hint"></div>
+
+      <div class="cams">
+        <div class="cam"><span>左相机</span><video id="cam-left" muted autoplay playsinline></video><div class="fps" id="fps-left">--</div></div>
+        <div class="cam"><span>头部相机</span><video id="cam-head" muted autoplay playsinline></video><div class="fps" id="fps-head">--</div></div>
+        <div class="cam"><span>右相机</span><video id="cam-right" muted autoplay playsinline></video><div class="fps" id="fps-right">--</div></div>
+      </div>
+      <div class="stats" id="stats">等待数据…</div>
+    </section>
+
+    <!-- ================= 工作区 2 ================= -->
+    <section id="tab-control" class="tab">
+      <div class="bar">
+        <button class="part-btn active" data-part="chassis">底盘</button>
+        <button class="part-btn" data-part="left">左臂</button>
+        <button class="part-btn" data-part="right">右臂</button>
+        <button class="part-btn" data-part="lift">升降台</button>
+        <button class="part-btn" data-part="head">头部</button>
+        <span style="flex:1"></span>
+        <button id="btn-reset2" class="btn">回零位</button>
+        <button id="btn-safe2" class="btn">安全位</button>
+        <button id="btn-estop2" class="btn danger">急停</button>
+      </div>
+      <div class="keys" id="keys-help"></div>
+      <div class="hint">点一下页面获得键盘焦点，按住方向键持续运动，松开即停；按住 <b>Shift</b> 为慢速。</div>
+    </section>
+
+    <!-- ================= 工作区 3 ================= -->
+    <section id="tab-data" class="tab">
+      <div class="grid-2">
+        <div class="card">
+          <h3>数采参数</h3>
+          <label class="f">项目名<input id="set-project"></label>
+          <label class="f">副本保存路径（PC，留空=只存机器人）<input id="set-path"></label>
+          <label class="f">头部宽度<input id="set-width" type="number" min="160"></label>
+          <label class="f">码率 kbps<input id="set-bitrate" type="number" min="100" max="8000"></label>
+          <label class="f">相机帧率<input id="set-fps" type="number" min="1" max="30"></label>
+          <div class="hint" style="margin:8px 0 0">
+            数采会录机器人官方 MCAP 包（关节/末端/夹爪/相机/深度/音频全话题），
+            原始包在机器人 <code>/home/xr/bagfiles/bags_local</code>。
+            上面的路径留空 = 不下载副本；填了才会把 tar 拉到 PC。
+            录制手动停止（没有帧数限制）。宽度/码率/帧率只影响头显预览，不影响官方包。
+          </div>
+          <div class="bar">
+            <button id="btn-save" class="btn">保存</button>
+            <button id="btn-camapply" class="btn">应用相机参数</button>
+          </div>
+          <div id="save-note" class="flash"></div>
+        </div>
+
+        <div class="card">
+          <h3>已录制数采</h3>
+          <div class="bar">
+            <button id="btn-refresh" class="btn">刷新</button>
+            <span id="rec-state" class="hint"></span>
+          </div>
+          <table>
+            <thead><tr><th>名称</th><th>帧数</th><th>时长</th><th>大小</th><th></th></tr></thead>
+            <tbody id="rec-body"><tr><td colspan="5" class="empty">暂无</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const BUILD = "__BUILD__";
+const $ = (id) => document.getElementById(id);
+
+const S = {
+  ws: null, wsOk: false,
+  bot: null, stats: null, relayHz: 0,
+  settings: {}, headMode: "headset",
+  rec: { on: false, frames: 0, dir: null },
+  cams: { left: { n: 0, t: 0, fps: 0 }, head: { n: 0, t: 0, fps: 0 }, right: { n: 0, t: 0, fps: 0 } },
+  part: "chassis", armSide: "left",
+  keys: new Set(),
+  arm: { on: false, side: "left", dp: [0, 0, 0], dq: [0, 0, 0, 1] },
+  lift: null, head: [0, 0], chassis: [0, 0],
+  lastChassis: 0, lastLift: 0, lastHead: 0,
+  tcpAt: 0,
+};
+
+// ---------------------------------------------------------------- 工具
+function post(body) {
+  return fetch("/api/action", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((r) => r.json()).catch(() => ({}));
+}
+function wsSend(obj) {
+  if (!S.ws || S.ws.readyState !== WebSocket.OPEN) return false;
+  S.ws.send(JSON.stringify(obj));
+  return true;
+}
+function kv(label, value) {
+  return '<div class="kv"><span>' + label + "</span><b>" + value + "</b></div>";
+}
+function applyHeadMode(mode) {
+  S.headMode = mode;
+  const r = document.querySelector('input[name="headmode"][value="' + mode + '"]');
+  if (r) r.checked = true;
+  $("headmode-note").textContent = mode === "headset"
+    ? "头显模式：机器人头部跟随头显，右摇杆对头部被锁住。"
+    : "手柄模式：头显控制被锁住，按住 Y + 右摇杆控制头部。";
+}
+
+// ---------------------------------------------------------------- WebSocket
+function connect() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(proto + "//" + location.host + "/ws");
+  S.ws = ws;
+  ws.onopen = () => {
+    S.wsOk = true;
+    $("ws-state").innerHTML = '<span class="dot ok"></span>WS 已连接';
+    fetch("/api/settings").then((r) => r.json()).then((s) => { S.settings = s; fillSettings(); });
+    fetch("/api/state").then((r) => r.json()).then((d) => {
+      S.stats = d.stats; renderPills();
+      if (d.recording) { S.rec = d.recording; renderRec(); }
+    });
+  };
+  ws.onclose = () => {
+    S.wsOk = false;
+    $("ws-state").innerHTML = '<span class="dot bad"></span>WS 断开，重连中';
+    setTimeout(connect, 1000);
+  };
+  ws.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch (_) { return; }
+    if (m.type === "status") { S.bot = m; renderStatus(); }
+    else if (m.type === "relay") { S.relayHz = m.hz; S.stats = m; renderPills(); }
+    else if (m.type === "h264") { onH264(m.cam, m.data); }
+    else if (m.type === "head_mode") { applyHeadMode(m.mode); }
+    else if (m.type === "release_all") { releaseArm(); flash("急停/回位：已释放控制"); }
+    else if (m.type === "rec_state") {
+      if (m.on) {
+        S.rec = { on: true, frames: m.frames || 0, dir: m.dir || null };
+      } else {
+        S.rec.on = false;
+        if (m.dir) S.rec.dir = m.dir;
+        if (m.frames) S.rec.frames = m.frames;
+      }
+      renderRec();
+    }
+  };
+}
+
+// ---------------------------------------------------------------- H.264 / MSE
+const MSE = {};   // cam -> {ms, sb, queue, codec}
+
+function b64u8(b64) {
+  const bin = atob(b64);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+function findBytes(u8, pat) {
+  outer: for (let i = 0; i + pat.length <= u8.length; i++) {
+    for (let j = 0; j < pat.length; j++) if (u8[i + j] !== pat[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+function isInit(u8) {
+  return u8.length >= 8 && u8[4] === 0x66 && u8[5] === 0x74
+    && u8[6] === 0x79 && u8[7] === 0x70;
+}
+function codecOf(u8) {
+  const i = findBytes(u8, [0x61, 0x76, 0x63, 0x43]);
+  const hx = (n) => n.toString(16).padStart(2, "0");
+  if (i < 0 || i + 8 > u8.length) return "avc1.42E01E";
+  return "avc1." + hx(u8[i + 5]) + hx(u8[i + 6]) + hx(u8[i + 7]);
+}
+function concatU8(arr) {
+  let n = 0;
+  for (const a of arr) n += a.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const a of arr) { out.set(a, o); o += a.length; }
+  return out;
+}
+function resetMse(cam, init) {
+  const el = $("cam-" + cam);
+  if (!el) return;
+  const st = MSE[cam] = MSE[cam] || { queue: [], init: [], ready: false };
+  st.codec = codecOf(init);
+  st.queue = [init];
+  st.sb = null;
+  const ms = new MediaSource();
+  st.ms = ms;
+  el.src = URL.createObjectURL(ms);
+  ms.addEventListener("sourceopen", () => {
+    if (st.ms !== ms) return;
+    try {
+      st.sb = ms.addSourceBuffer('video/mp4; codecs="' + st.codec + '"');
+      st.sb.mode = "segments";
+      st.sb.addEventListener("updateend", () => { flushMse(cam); seekInto(cam); });
+      flushMse(cam);
+      seekInto(cam);
+    } catch (e) { flash("MSE " + cam + ": " + e.message); }
+  });
+  el.play().catch(() => {});
+}
+function onH264(cam, b64) {
+  const u8 = b64u8(b64);
+  const st = MSE[cam] = MSE[cam] || { queue: [], init: [], ready: false };
+  if (!st.ready) {
+    // init 段可能跨多个 chunk, 累积到出现 avcC 再建 MSE
+    st.init.push(u8);
+    const all = concatU8(st.init);
+    if (findBytes(all, [0x61, 0x76, 0x63, 0x43]) < 0) return;
+    st.ready = true;
+    resetMse(cam, all);
+    return;
+  }
+  st.queue.push(u8);
+  flushMse(cam);
+}
+function flushMse(cam) {
+  const st = MSE[cam];
+  if (!st || !st.sb || st.sb.updating || !st.queue.length) return;
+  try { st.sb.appendBuffer(st.queue.shift()); }
+  catch (e) { st.queue = []; }
+}
+function seekInto(cam) {
+  const el = $("cam-" + cam);
+  const st = MSE[cam];
+  if (!el || !st || !st.sb || st.sb.updating || !st.sb.buffered.length) return;
+  const start = st.sb.buffered.start(0);
+  const end = st.sb.buffered.end(0);
+  const target = Math.max(start, end - 0.2);   // 追到直播沿, 别从缓冲区起点播
+  if (el.currentTime < start || el.currentTime > end
+      || end - el.currentTime > 1.0) {
+    el.currentTime = target;
+  }
+  if (el.paused) el.play().catch(() => {});
+}
+setInterval(() => {
+  for (const cam of ["left", "head", "right"]) {
+    const el = $("cam-" + cam);
+    if (!el || !el.getVideoPlaybackQuality) continue;
+    const q = el.getVideoPlaybackQuality();
+    const c = S.cams[cam];
+    if (!c) continue;
+    const t = performance.now();
+    if (!c.t) { c.t = t; c.frames0 = q.totalVideoFrames; continue; }
+    const dt = (t - c.t) / 1000;
+    if (dt >= 1) {
+      c.fps = (q.totalVideoFrames - c.frames0) / dt;
+      c.t = t; c.frames0 = q.totalVideoFrames;
+      $("fps-" + cam).textContent = c.fps.toFixed(1) + " fps";
+    }
+  }
+}, 500);
+
+// ---------------------------------------------------------------- 渲染
+function renderPills() {
+  const b = S.bot || {};
+  $("p-link").textContent = (S.relayHz || 0) + " Hz";
+  $("p-tcp").textContent = S.stats && S.stats.tcp_connected ? "在线" : "离线";
+  $("p-servo").textContent = b.servo_hz ? b.servo_hz + " Hz" : "--";
+  $("p-rec").textContent = S.rec.on ? "录制中 " + S.rec.frames : "空闲";
+  $("p-clock").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  $("btn-record").textContent = S.rec.on ? "停止数采" : "进入数采";
+  $("btn-record").classList.toggle("off", S.rec.on);
+}
+
+function renderStatus() {
+  const b = S.bot || {};
+  const arm = (side) => {
+    const o = b.ok || {}, f = b.fail || {}, dev = b.dev || {}, g = b.grabbed || {};
+    const joints = (b.joints && b.joints[side]) || [];
+    return kv("状态", g[side] ? "跟手中" : (b.stale ? "无输入" : "锁定"))
+      + kv("下发", (o[side] || 0) + " / 失败 " + (f[side] || 0))
+      + kv("偏差", (dev[side] !== undefined ? dev[side] : "--") + " mm")
+      + kv("关节", joints.map((x) => x.toFixed(2)).join(" "));
+  };
+  $("arm-left").innerHTML = arm("left");
+  $("arm-right").innerHTML = arm("right");
+
+  const aux = b.aux || {};
+  const act = b.aux_actual || {};
+  $("devices").innerHTML =
+    kv("机械臂", b.abort ? "中止: " + b.abort : (b.stale ? "看门狗保持" : "正常"))
+    + kv("夹爪", aux.grip ? ("L " + aux.grip.left + "  R " + aux.grip.right) : "--")
+    + kv("升降", act.lift !== undefined ? act.lift + " m" : (aux.lift !== undefined ? aux.lift : "--"))
+    + kv("头部", aux.head ? ("pitch " + aux.head[0] + "  yaw " + aux.head[1]) : "--")
+    + kv("底盘", aux.chassis ? ("v " + aux.chassis[0] + "  ω " + aux.chassis[1]) : "--")
+    + kv("复位中", aux.resetting ? "是" : "否");
+
+  const fail = (S.stats && S.stats.fail) || 0;
+  const sent = (S.stats && S.stats.sent) || 0;
+  const loss = sent + fail > 0 ? (100 * fail / (sent + fail)) : 0;
+  $("stats").textContent =
+    "伺服 " + (b.servo_hz || 0) + "Hz  读取 " + (b.read_hz || 0) + "Hz"
+    + "  |  指令 " + sent + "  失败 " + fail + "（" + loss.toFixed(2) + "%）"
+    + "  |  相机 " + ["left", "head", "right"].map((c) => c + " " + S.cams[c].fps.toFixed(1)).join("  ")
+    + "  |  " + (S.stats && S.stats.tcp_target ? "目标 " + S.stats.tcp_target : "");
+  renderPills();
+}
+
+function renderRec() {
+  $("rec-state").textContent = S.rec.on
+    ? "录制中：" + S.rec.frames + " 帧" + (S.rec.dir ? " → " + S.rec.dir : "")
+    : "";
+  $("p-rec").textContent = S.rec.on ? "录制中 " + S.rec.frames : "空闲";
+  $("btn-record").textContent = S.rec.on ? "停止数采" : "进入数采";
+  $("btn-record").classList.toggle("off", S.rec.on);
+}
+
+// ---------------------------------------------------------------- 设置
+function fillSettings() {
+  const s = S.settings || {};
+  $("set-project").value = s.project || "demo";
+  $("set-path").value = s.path || "";
+  $("set-width").value = s.width || 1280;
+  $("set-bitrate").value = s.bitrate || 4000;
+  $("set-fps").value = s.fps || 30;
+  if (s.head_mode) applyHeadMode(s.head_mode);
+}
+function readSettings() {
+  return {
+    project: $("set-project").value.trim() || "demo",
+    path: $("set-path").value.trim(),
+    width: +$("set-width").value || 1280,
+    bitrate: +$("set-bitrate").value || 4000,
+    fps: +$("set-fps").value || 30,
+  };
+}
+async function saveSettings() {
+  const d = readSettings();
+  const r = await fetch("/api/settings", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(d),
+  }).then((x) => x.json()).catch(() => ({}));
+  S.settings = r;
+  $("save-note").textContent = "已保存 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}
+async function loadRecordings() {
+  const d = await fetch("/api/recordings").then((r) => r.json()).catch(() => ({ items: [] }));
+  const body = $("rec-body");
+  const items = d.items || [];
+  if (!items.length) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">暂无</td></tr>';
+    return;
+  }
+  body.innerHTML = items.map((it) =>
+    "<tr><td>" + it.name + "</td><td>" + (it.frames != null ? it.frames : "--")
+    + "</td><td>" + (it.duration != null ? it.duration + "s" : "--")
+    + "</td><td>" + (it.size / 1024).toFixed(1) + " KB"
+    + '</td><td><button class="btn" data-del="' + it.name + '">删除</button></td></tr>'
+  ).join("");
+  body.querySelectorAll("[data-del]").forEach((btn) => {
+    btn.onclick = async () => {
+      const name = btn.getAttribute("data-del");
+      if (!confirm("删除 " + name + " ?")) return;
+      await fetch("/api/recordings/" + encodeURIComponent(name), { method: "DELETE" });
+      loadRecordings();
+    };
+  });
+}
+
+// ---------------------------------------------------------------- 键盘控制
+const HELP = {
+  chassis: '<b>底盘</b><table>'
+    + '<tr><td>前进 / 后退</td><td><kbd>W</kbd> <kbd>S</kbd></td></tr>'
+    + '<tr><td>左转 / 右转</td><td><kbd>A</kbd> <kbd>D</kbd></td></tr></table>',
+  lift: '<b>升降台</b><table>'
+    + '<tr><td>上升 / 下降</td><td><kbd>W</kbd> <kbd>S</kbd></td></tr></table>',
+  head: '<b>头部</b><table>'
+    + '<tr><td>抬头 / 低头</td><td><kbd>W</kbd> <kbd>S</kbd></td></tr>'
+    + '<tr><td>左转 / 右转</td><td><kbd>A</kbd> <kbd>D</kbd></td></tr></table>',
+  left: armHelp("左臂"),
+  right: armHelp("右臂"),
+};
+function armHelp(name) {
+  return '<b>机械臂 · ' + name + '（6 自由度 + 夹爪）</b><table>'
+    + '<tr><td>前后 X</td><td><kbd>W</kbd> <kbd>S</kbd></td></tr>'
+    + '<tr><td>左右 Y</td><td><kbd>A</kbd> <kbd>D</kbd></td></tr>'
+    + '<tr><td>上下 Z</td><td><kbd>Q</kbd> <kbd>E</kbd></td></tr>'
+    + '<tr><td>俯仰 Rx</td><td><kbd>R</kbd> <kbd>F</kbd></td></tr>'
+    + '<tr><td>偏航 Ry</td><td><kbd>T</kbd> <kbd>G</kbd></td></tr>'
+    + '<tr><td>翻滚 Rz</td><td><kbd>Y</kbd> <kbd>H</kbd></td></tr>'
+    + '<tr><td>夹爪</td><td><kbd>Z</kbd> 开 · <kbd>X</kbd> 合</td></tr></table>';
+}
+function renderHelp() { $("keys-help").innerHTML = HELP[S.part] || ""; }
+function releaseArm() {
+  if (S.arm.on) { wsSend({ type: "release", side: S.arm.side }); }
+  S.arm.on = false; S.arm.dp = [0, 0, 0]; S.arm.dq = [0, 0, 0, 1];
+}
+function flash(t) { $("save-note").textContent = t || ""; }
+
+function controlTick() {
+  if (!S.wsOk) return;
+  const k = S.keys;
+  const has = (...ks) => ks.some((x) => k.has(x));
+  const now = performance.now();
+  const slow = k.has("shift");
+
+  if (S.part === "chassis") {
+    const vx = (k.has("w") ? 1 : 0) - (k.has("s") ? 1 : 0);
+    const wz = (k.has("a") ? 1 : 0) - (k.has("d") ? 1 : 0);
+    const v = vx * 0.30 * (slow ? 0.35 : 1);
+    const w = wz * 0.7 * (slow ? 0.35 : 1);
+    if (v || w) {
+      if (now - S.lastChassis > 50) {
+        S.lastChassis = now;
+        wsSend({ type: "chassis", vx: +v.toFixed(3), vyaw: +w.toFixed(3) });
+      }
+    } else if (S.chassis[0] || S.chassis[1]) {
+      S.chassis = [0, 0];
+      wsSend({ type: "chassis", vx: 0, vyaw: 0 });
+    }
+    return;
+  }
+
+  if (S.part === "lift") {
+    const d = (k.has("w") ? 1 : 0) - (k.has("s") ? 1 : 0);
+    if (S.lift === null) {
+      const a = S.bot && S.bot.aux_actual && S.bot.aux_actual.lift;
+      S.lift = typeof a === "number" ? a : 0;
+    }
+    if (d) {
+      S.lift = Math.max(0, Math.min(0.78,
+        S.lift + d * 0.12 * (slow ? 0.35 : 1) * 0.05));
+      if (now - S.lastLift > 80) {
+        S.lastLift = now;
+        wsSend({ type: "lift", pos: +S.lift.toFixed(3) });
+      }
+    }
+    return;
+  }
+
+  if (S.part === "head") {
+    const dp = (k.has("w") ? 1 : 0) - (k.has("s") ? 1 : 0);
+    const dy = (k.has("a") ? 1 : 0) - (k.has("d") ? 1 : 0);
+    if (dp || dy) {
+      const r = (slow ? 0.35 : 1) * 0.6 * 0.05;
+      S.head[0] = Math.max(-0.06, Math.min(0.90, S.head[0] + dp * r));
+      S.head[1] = Math.max(-1.12, Math.min(1.12, S.head[1] + dy * r));
+      if (now - S.lastHead > 60) {
+        S.lastHead = now;
+        wsSend({ type: "head", pitch: +S.head[0].toFixed(3), yaw: +S.head[1].toFixed(3) });
+      }
+    }
+    return;
+  }
+
+  // 机械臂: 位置增量 (grab / delta / release)
+  const dx = (k.has("w") ? 1 : 0) - (k.has("s") ? 1 : 0);
+  const dy = (k.has("a") ? 1 : 0) - (k.has("d") ? 1 : 0);
+  const dz = (k.has("q") ? 1 : 0) - (k.has("e") ? 1 : 0);
+  const rx = (k.has("r") ? 1 : 0) - (k.has("f") ? 1 : 0);
+  const ry = (k.has("t") ? 1 : 0) - (k.has("g") ? 1 : 0);
+  const rz = (k.has("y") ? 1 : 0) - (k.has("h") ? 1 : 0);
+  const gripDir = (k.has("z") ? 1 : 0) - (k.has("x") ? 1 : 0);
+  const moving = dx || dy || dz || rx || ry || rz;
+
+  const side = S.part;
+  if (moving || gripDir) {
+    if (!S.arm.on || S.arm.side !== side) {
+      if (S.arm.on) wsSend({ type: "release", side: S.arm.side });
+      S.arm.side = side;
+      S.arm.on = true;
+      S.arm.dp = [0, 0, 0];
+      S.arm.dq = [0, 0, 0, 1];
+      wsSend({ type: "grab", side });
+      return;
+    }
+    const step = slow ? 0.001 : 0.004;
+    S.arm.dp[0] += dx * step;
+    S.arm.dp[1] += dy * step;
+    S.arm.dp[2] += dz * step;
+    const rstep = slow ? 0.005 : 0.02;
+    const [qx, qy, qz, qw] = S.arm.dq;
+    // 小角度近似: 直接把角增量叠到对应分量
+    S.arm.dq = [qx + rx * rstep, qy + ry * rstep, qz + rz * rstep, qw];
+    const n = Math.hypot(...S.arm.dq) || 1;
+    S.arm.dq = S.arm.dq.map((x) => x / n);
+    wsSend({ type: "delta", [S.arm.side]: {
+      dp: S.arm.dp.map((x) => +x.toFixed(4)),
+      dq: S.arm.dq.map((x) => +x.toFixed(4)),
+    }});
+  } else if (S.arm.on) {
+    releaseArm();
+  }
+}
+
+// ---------------------------------------------------------------- 事件绑定
+function bindNav() {
+  document.querySelectorAll(".nav").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".nav").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      $("tab-" + btn.dataset.tab).classList.add("active");
+      if (btn.dataset.tab === "data") loadRecordings();
+    };
+  });
+}
+
+function bindButtons() {
+  $("btn-reset").onclick = $("btn-reset2").onclick = () => post({ action: "reset" });
+  $("btn-safe").onclick = $("btn-safe2").onclick = () => post({ action: "to_safe" });
+  $("btn-estop").onclick = $("btn-estop2").onclick = () => post({ action: "estop" });
+  $("btn-record").onclick = async () => {
+    if (S.rec.on) {
+      const r = await post({ action: "record_stop" });
+      if (r && r.ok) {
+        S.rec.on = false; S.rec.frames = r.frames || S.rec.frames; renderRec();
+        const b = r.bag || {};
+        flash(b.bag_download
+          ? ("已停止并下载：" + b.bag_download)
+          : ("已停止，包在机器人：" + (b.robot_bag || "")));
+      } else {
+        flash("停止数采失败");
+      }
+    } else {
+      const r = await post(Object.assign({ action: "record_start" }, readSettings()));
+      if (r && r.ok) {
+        S.rec = { on: true, frames: 0, dir: r.dir || null }; renderRec();
+        flash("数采开始：" + (r.bag || ""));
+      } else {
+        flash("数采启动失败：机器人 recorder 不可用？");
+      }
+    }
+  };
+  $("btn-save").onclick = saveSettings;
+  $("btn-camapply").onclick = () => post(Object.assign({ action: "cam_cfg" }, readSettings()));
+  $("btn-refresh").onclick = loadRecordings;
+
+  document.querySelectorAll('input[name="headmode"]').forEach((r) => {
+    r.onchange = () => post({ action: "head_mode", mode: r.value }).then(() => applyHeadMode(r.value));
+  });
+
+  document.querySelectorAll(".part-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".part-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      S.part = btn.dataset.part;
+      releaseArm();
+      renderHelp();
+    };
+  });
+}
+
+function bindKeys() {
+  const ignore = (e) => {
+    const t = e.target;
+    return t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA");
+  };
+  window.addEventListener("keydown", (e) => {
+    if (ignore(e)) return;
+    const k = e.key.toLowerCase();
+    if (k === "shift") { S.keys.add("shift"); return; }
+    if (["w", "a", "s", "d", "q", "e", "r", "f", "t", "g", "y", "h", "z", "x"].indexOf(k) < 0) return;
+    e.preventDefault();
+    S.keys.add(k);
+  });
+  window.addEventListener("keyup", (e) => {
+    S.keys.delete(e.key.toLowerCase());
+  });
+  window.addEventListener("blur", () => { S.keys.clear(); releaseArm(); });
+}
+
+// ---------------------------------------------------------------- 启动
+bindNav(); bindButtons(); bindKeys(); renderHelp(); loadRecordings(); connect();
+setInterval(controlTick, 50);
+setInterval(() => { $("p-clock").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false }); }, 1000);
+setInterval(() => { if (S.rec.on) { S.rec.frames += 0; } }, 1000);
+</script>
+</body>
+</html>

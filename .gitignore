@@ -1,0 +1,15 @@
+# 生成物 / 缓存
+__pycache__/
+*.pyc
+certs/
+*.log
+# 数采数据 / 控制台配置（运行时生成）
+recordings/
+console_settings.json
+# 无头验证产生的临时图
+tests/_*.png
+tests/_cam_test.jpg
+tests/_repro_serve.log
+# 编辑器
+.vscode/
+.idea/

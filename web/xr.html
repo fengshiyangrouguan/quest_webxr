@@ -1,0 +1,2072 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>X2 遥操作 · WebXR</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         background:#0b0d10; color:#e6edf3; min-height:100vh; padding:18px; }
+  #app { max-width:860px; margin:0 auto; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  button { background:#2f81f7; color:#fff; border:0; border-radius:9px;
+           padding:11px 18px; font-size:15px; font-weight:600; cursor:pointer; }
+  button.ghost { background:#1b212a; border:1px solid #30363d; }
+  button:disabled { background:#21262d; color:#5b636e; cursor:not-allowed; }
+  button + button { margin-left:8px; }
+  .grid { display:grid; grid-template-columns:auto 1fr; gap:4px 14px;
+          font-size:13px; margin-top:14px; background:#12161c; border:1px solid #232a35;
+          border-radius:10px; padding:14px 16px; }
+  .grid dt { color:#8b96a5; white-space:nowrap; }
+  .grid dd { margin:0; font-variant-numeric:tabular-nums; }
+  .ok { color:#3fb950; } .bad { color:#f85149; } .warn { color:#d29922; }
+  code { background:#1b212a; padding:1px 5px; border-radius:4px; font-size:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:14px; }
+  .keys { margin-top:14px; background:#12161c; border:1px solid #232a35;
+          border-radius:10px; padding:12px 16px; font-size:13px; }
+  .keys h2 { font-size:12px; color:#8b96a5; font-weight:600; margin:12px 0 6px;
+             letter-spacing:.5px; }
+  .keys h2:first-child { margin-top:0; }
+  .keys table { width:100%; border-collapse:collapse; }
+  .keys td { padding:4px 8px 4px 0; vertical-align:top; }
+  .keys td:first-child { width:190px; white-space:nowrap; }
+  .kbd { display:inline-block; border:1px solid #30363d; border-bottom-width:2px;
+         border-radius:5px; padding:0 6px; font-size:12px; line-height:1.7;
+         background:#161b22; color:#c9d1d9; font-family:ui-monospace,monospace; }
+  #banner { display:none; position:fixed; inset:0 0 auto 0; z-index:9;
+            background:#7a1f1f; color:#fff; padding:10px 16px; font-size:14px;
+            text-align:center; }
+  #log { background:#0d1117; border:1px solid #232a35; border-radius:8px;
+         padding:10px; font-size:12px; max-height:130px; overflow:auto; margin-top:12px;
+         font-family:ui-monospace, monospace; color:#8b96a5; }
+</style>
+</head>
+<body>
+<div id="banner">
+  当前是 <b>HTTP</b> —— WebXR 在非安全上下文下不可用，只能用桌面预览。
+  请改用 <code>https://</code> 地址。
+</div>
+
+<div id="app">
+  <h1>X2 遥操作</h1>
+  <div class="row">
+    <button id="enter" disabled>进入 VR</button>
+    <button id="exit" class="ghost" disabled>退出 VR</button>
+    <button id="flat" class="ghost">桌面预览</button>
+  </div>
+
+  <dl class="grid">
+    <dt>WebXR</dt>  <dd id="s-xr" class="warn">检测中…</dd>
+    <dt>通道</dt>    <dd id="s-ws" class="warn">未连接</dd>
+    <dt>机器人</dt>  <dd id="s-bot" class="warn">—</dd>
+    <dt>伺服</dt>    <dd id="s-servo">—</dd>
+    <dt>离合</dt>    <dd id="s-clutch">—</dd>
+  </dl>
+
+  <div class="keys">
+    <h2>接管 / 模式</h2>
+    <table>
+      <tr><td><span class="kbd">长按 X</span></td><td>接管：zero → safe（头部左右回正）</td></tr>
+      <tr><td><span class="kbd">短按 X</span></td><td>接管 / 暂停态：暂停 ↔ 恢复（暂停时离合无效）</td></tr>
+      <tr><td><span class="kbd">长按 X</span></td><td>接管 / 暂停态：回零位（reset）并退出接管（头部保持可动，回零完成后左右回中）</td></tr>
+      <tr><td><span class="kbd">长按 A+B</span></td><td>to_safe（回安全位形；保持接管态，不碰头部；需先松开握持）</td></tr>
+      <tr><td><span class="kbd">长按 A</span> / <span class="kbd">长按 B</span></td><td>开始/结束录制 / 丢弃本轮录制</td></tr>
+    </table>
+    <h2>操作</h2>
+    <table>
+      <tr><td><span class="kbd">握持</span></td><td>按住跟手，松开锁定（仅接管态有效）</td></tr>
+      <tr><td><span class="kbd">扳机</span></td><td>夹爪（锁定态才发指令）</td></tr>
+      <tr><td><span class="kbd">左摇杆</span> / <span class="kbd">右摇杆 Y</span></td><td>底盘 / 升降台</td></tr>
+      <tr><td><span class="kbd">头部</span></td><td>头显模式跟随头显；手柄模式按住 <span class="kbd">Y</span> + 右摇杆</td></tr>
+    </table>
+    <h2>桌面预览</h2>
+    <table>
+      <tr><td><span class="kbd">W</span><span class="kbd">S</span> <span class="kbd">A</span><span class="kbd">D</span> <span class="kbd">R</span><span class="kbd">F</span></td><td>前后 / 左右 / 上下</td></tr>
+      <tr><td><span class="kbd">Shift</span></td><td>慢速</td></tr>
+    </table>
+  </div>
+
+  <div id="log"></div>
+</div>
+
+<script>
+"use strict";
+
+// ================================================================ 参数
+// 键位分配对齐 quest_input_handoff/original_ros2/nova_vr_teleop_adapter/
+//   quest_input_mapping.py
+//     schema = nova_quest_input_mapping_grip_deadman_trigger_gripper_v1
+//     grip    -> deadman (解锁)
+//     trigger -> 夹爪模拟量 (0 开 / 1 合)
+const CFG = {
+  // 位置模式: 手的位移【直接】映射成末端位移, 速度由控制器自己规划。
+  // 不再有"位移->速度"的增益和积分 —— 那会造成"歪一点就一直累积走"。
+  SCALE: 1.0,           // 手部 1m -> 末端 1m
+  MAX_ROT: 1.5,         // rad, 单次抓取内允许的最大转角, 超出截断
+  SMOOTH: 0.35,         // 位姿低通系数 (每帧向新值靠拢的比例), 越小越平滑越滞后
+  // 位置模式的本质风险: 手部跟踪跳变会【原样】变成末端瞬移。
+  // 下面两道保护不限制行程, 只限制"变化速率"和"断帧"。
+  MAX_RATE: 0.8,        // m/s    末端目标位置的最大变化速率
+  MAX_WRATE: 3.0,       // rad/s  末端目标姿态的最大变化速率
+  GAP_MS: 120,          // ms     帧间隔超过此值视为会话暂停, 平移基准不产生位移
+  ENGAGE: 0.50,         // 握持进入 deadman 阈值
+  RELEASE: 0.30,        // 握持松开阈值 (迟滞, 防抖)
+  SEND_HZ: 80,          // 上报频率上限
+  HUD_HZ: 8,            // HUD 重绘频率
+  // ---- 外围子系统 (限位/量纲已实测) ----
+  GRIP_MAX: 1.5,        // 夹爪 0..1.5
+  GRIP_INVERT: false,   // false: 不扣扳机=张开; 若方向相反改成 true
+  GRIP_TOUCH: 0.35,     // 扳机超过此值才算"开始操作", 之前一个指令都不发
+                        // (扳机静止读数实测有 0.08~0.16 的噪声, 阈值太低会被噪声吸合)
+  USE_HANDS: false,     // 是否接受裸手输入 (false: 只认手柄, 避免放下手柄后误吸合)
+  LIFT_MAX: 0.78,       // 升降台 m
+  LIFT_RATE: 0.12,      // m/s, 右摇杆满推时的升降速度
+  CHASSIS_VMAX: 0.30,   // m/s
+  CHASSIS_WMAX: 0.7,    // rad/s
+  HEAD_PITCH_MIN: -0.06,// 弧度 (Quanta X1)
+  HEAD_PITCH_MAX: 0.90,
+  HEAD_YAW_MAX: 1.12,   // 弧度; X1 标称 ±1.20, 实测顶到极限时电机有异响,
+                        // 内侧收 0.08 (≈4.6°) 留余量 (桥接 config.py 同值)
+  HEAD_RATE: 0.8,       // rad/s, 手柄模式下的头部速度
+  HOLD: 1.0,            // s, 长按阈值（接管 / 复位 / 录制 / 丢弃）
+  SHORT: 0.35,          // s, 短按阈值（暂停 / 恢复）
+};
+
+// 有的采集链路给 0..100 而不是 0..1, 统一归一化
+function clamp01(v) {
+  let x = Number(v);
+  if (!isFinite(x)) return 0;
+  if (x > 1) x /= 100;
+  return Math.max(0, Math.min(1, x));
+}
+
+const params = new URLSearchParams(location.search);
+// 参考系(local-floor): x=右, y=上, z=后  →  机器人: X=前, Y=左, Z=上
+// 已用真实运动验证, 只保留这一套 (原来的 alt/flip 备用矩阵已删)
+const MAP = [[0, 0, -1], [-1, 0, 0], [0, 1, 0]];
+const YAW = (parseFloat(params.get("yaw") || "0") || 0) * Math.PI / 180;
+// ---- 手柄按钮索引 ----
+// 回到 WebXR Gamepads 模块的规定: xr-standard 下
+//   buttons[0] = 主扳机 (trigger), buttons[1] = 握持/挤压 (squeeze)
+// 之前我根据日志里"7/8 号位有值"改成读 7/8, 那是错的:
+//   bt[7] 是手指接触类信号, 只要手握着就≈1.0 -> deadman 永远成立 ->
+//   机械臂永远处于"已接管"(怎么都能动), 而"锁定期间禁止操作夹爪"这条规则
+//   就每一帧都成立, 夹爪指令一条都发不出去(怎么都动不了)。
+// 现在只认 0/1; 想确认实测值用 ?raw=1 打开画面上的原始读数。
+const RAW_BTN = params.get("raw") === "1";
+
+const $ = (id) => document.getElementById(id);
+const log = (m) => {
+  const el = $("log");
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${m}\n` + el.textContent;
+  if (el.textContent.length > 6000) el.textContent = el.textContent.slice(0, 6000);
+};
+const r4 = (v) => Math.round(v * 1e4) / 1e4;
+const dpLen = (side) => (S.dpOut[side]
+  ? Math.round(Math.hypot(S.dpOut[side][0], S.dpOut[side][1], S.dpOut[side][2]) * 1000)
+  : 0);
+
+// ================================================================ 状态
+const S = {
+  ws: null, wsOk: false,
+  session: null, refSpace: null, gl: null, layer: null, program: {},
+  bot: null, relayHz: 0,
+  clutch: { left: newClutch(), right: newClutch() },
+  dpOut: { left: null, right: null },
+  dqOut: { left: null, right: null },
+  smDp: { left: null, right: null },
+  smDq: { left: null, right: null },
+  prevHand: { left: null, right: null },
+  lastFrameT: 0,
+  warnJump: { left: 0, right: 0 },
+  // 外围子系统
+  aux: {
+    grip: { left: 0, right: 0 },     // 夹爪指令
+    gripInit: false,                 // 首次用实际位置初始化, 避免上电跳变
+    lift: null,                      // 升降目标 (首次从实际值初始化)
+    liftInit: false,
+    head: [0, 0],                    // 弧度, 实际下发的绝对目标 [pitch, yaw]
+    headBase: [0, 0],                // 头部绝对基准 (接管那一刻的机器人头部目标)
+    headInited: false,               // 是否已从 status/接管建立过基准
+    rel: [0, 0],                     // HUD 显示的相对量 [pitch, yaw], 基准处为 0
+    headRef: null,                   // 头显参考朝向
+    // 位形动作 (to_safe / reset) 跟踪: 页面请求动作后, 在桥接报告 pose_moves
+    // 增加之前离合一律禁用 —— 不依赖 4Hz status 的 resetting 是否已经到达。
+    poseSeq: -1,                     // 请求时的 pose_moves 计数, -1 = 无待办
+    poseSeen: false,                 // 本次动作中是否见过 resetting=true (旧桥接判定用)
+    poseAt: 0,                       // 请求时刻 (8s 超时兜底)
+    centerOnDone: false,             // 动作完成后是否左右回中 (退出接管时)
+    headHoldUntil: 0,                // 回中后在这之前以 10Hz 重发头部目标
+    headSentAt: 0,
+    chassis: [0, 0],
+    gripOn: { left: false, right: false },  // 是否已"碰过"扳机
+    lastChassisAt: 0,
+    lastLiftAt: 0,
+  },
+  // 模式与按键
+  mode: "idle",            // idle | takeover | paused
+  headMode: "headset",     // headset | stick（由 PC 控制台切换）
+  rec: { on: false, t0: 0, frames: [], dir: null, flash: "", flashAt: 0 },
+  btn: { xDown: false, xT: 0, xLong: false,
+         aDown: false, aT: 0, aLong: false,
+         bDown: false, bT: 0, bLong: false,
+         abDown: false, abT: 0, abLong: false },
+  sent: 0, lastSend: 0, lastHud: 0,
+  flat: false, keys: new Set(),
+  hudCanvas: null, hudTex: null, hudDirty: true, hudLastText: "",
+  // 每帧填充的手柄诊断: {kind, tracked, trig, grip, pos, stick}
+  inputs: { left: null, right: null },
+  srcCount: 0,
+  frameCount: 0, lastFrameAt: 0, refKind: "none",
+  xrStep: "idle",        // XR 初始化走到哪一步 (失败时能定位)
+  lastError: "",
+  reloadPending: false,
+  hudMat: null,          // 面板模型矩阵 (HUD 与相机共用, 每帧跟随头部)
+  camMat: null,          // 头部相机面板矩阵
+  camTex: null,
+  cam: { ready: false, busy: false, w: 0, h: 0, lastAt: 0 },
+};
+
+// 服务端在本文件里注入构建号; 发现服务端更新就自动重载, 避免一直跑旧版
+const BUILD = "__BUILD__";
+
+window.addEventListener("error", (e) => {
+  S.lastError = "onerror: " + (e.message || "") + " @" + (e.filename || "") + ":" + (e.lineno || 0);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  S.lastError = "promise: " + ((r && (r.message || r.name)) || String(r));
+});
+function newClutch() { return { on: false, p0: null, q0: null }; }
+
+// ================================================================ 四元数 / 矩阵
+const qInv = (q) => [-q[0], -q[1], -q[2], q[3]];
+function qMul(a, b) {
+  const [ax, ay, az, aw] = a, [bx, by, bz, bw] = b;
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+function axisAngle(q) {
+  let [x, y, z, w] = q;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }   // 取最短弧
+  const n = Math.hypot(x, y, z);
+  if (n < 1e-8) return [[0, 0, 0], 0];
+  const ang = 2 * Math.atan2(n, w);
+  return [[x / n, y / n, z / n], ang];
+}
+const qToArray = (o) => [o.x, o.y, o.z, o.w];
+
+function m4mul(a, b) {                       // 列主序 4x4
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0;
+    for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+    o[c * 4 + r] = s;
+  }
+  return o;
+}
+const m4scale = (s) => new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, 0,0,0,1]);
+const m4scale3 = (sx, sy, sz) => new Float32Array([sx,0,0,0, 0,sy,0,0, 0,0,sz,0, 0,0,0,1]);
+const m4translate = (x, y, z) => new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1]);
+
+// ================================================================ 坐标映射
+function mapVec(v) {
+  // 参考系 x=右 y=上 z=后  ->  机器人 X=前 Y=左 Z=上
+  const x = MAP[0][0] * v[0] + MAP[0][1] * v[1] + MAP[0][2] * v[2];
+  const y = MAP[1][0] * v[0] + MAP[1][1] * v[1] + MAP[1][2] * v[2];
+  const z = MAP[2][0] * v[0] + MAP[2][1] * v[1] + MAP[2][2] * v[2];
+  if (!YAW) return [x, y, z];
+  const c = Math.cos(YAW), s = Math.sin(YAW);
+  return [x * c - y * s, x * s + y * c, z];
+}
+
+// ================================================================ WebSocket
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${proto}//${location.host}/ws`;
+  const ws = new WebSocket(url);
+  S.ws = ws;
+  ws.onopen = () => {
+    S.wsOk = true;
+    $("s-ws").textContent = "✔ 已连接"; $("s-ws").className = "ok";
+    log("通道已连接 " + url);
+  };
+  ws.onclose = () => {
+    S.wsOk = false;
+    $("s-ws").textContent = "✘ 断开，1s 后重连"; $("s-ws").className = "bad";
+    releaseAll();
+    setMode("idle");
+    setTimeout(connectWs, 1000);
+  };
+  ws.onerror = () => { $("s-ws").className = "bad"; };
+  ws.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch (_) { return; }
+    if (m.type === "status") {
+      S.bot = m; updateBotUi();
+      // 页面刚打开: 用机器人头部当前【目标】建立基准, 否则第一次转头会把头部拉回 0
+      if (!S.aux.headInited && m.aux && Array.isArray(m.aux.head)
+          && m.aux.head.length >= 2) {
+        S.aux.headBase = [m.aux.head[0], m.aux.head[1]];
+        S.aux.head = [S.aux.headBase[0], S.aux.headBase[1]];
+        S.aux.headRef = null;
+        S.aux.rel = [0, 0];
+        S.aux.headInited = true;
+      }
+    }
+    else if (m.type === "relay") { S.relayHz = m.hz; }
+    else if (m.type === "h264") {
+      // 头显 HUD 左上/右上要画左右臂相机小窗 (drawSide), 所以三路都要解码。
+      onH264(m.cam || "head", m.data);
+    }
+    else if (m.type === "head_mode") {
+      S.headMode = m.mode;
+      // 切换模式不跳: 以头部当前目标为基准, HUD 左右归 0, 不给头部下发位移
+      const t = currentHeadTarget();
+      S.aux.headBase = [t[0], t[1]];
+      S.aux.head = [t[0], t[1]];
+      S.aux.headInited = true;
+      S.aux.headRef = null;
+      S.aux.rel = [0, 0];
+      log("头部控制: " + (m.mode === "stick" ? "手柄(Y+右摇杆)" : "头显"));
+    }
+    else if (m.type === "release_all") {
+      releaseAll();
+      // 控制台的 reset / to_safe / 急停都应该回到"未激活", 不是"暂停接管"
+      setMode("idle");
+      // 控制台的 reset 也是"回零位": 等机械臂回零完成后同样把头部左右回中。
+      // (to_safe / 急停不动头部)
+      if (m.reason === "reset") {
+        S.aux.centerOnDone = true;
+        markPoseMove();
+      }
+      log("收到 " + (m.reason || "回位") + ": 已释放控制");
+    }
+    else if (m.type === "rec_state") {
+      // 控制台/另一端开始或停止数采时同步 HUD 的 REC 状态
+      S.rec.on = !!m.on;
+      if (m.dir) S.rec.dir = m.dir;
+      if (m.on) {
+        S.rec.t0 = performance.now();
+        if (!Array.isArray(S.rec.frames)) S.rec.frames = [];
+      }
+      S.hudDirty = true;
+      log(m.on ? ("数采开始 " + (m.dir || ""))
+               : ("数采结束 " + (m.frames || 0) + " 帧"));
+    }
+  };
+}
+function wsSend(obj) {
+  if (!S.ws || S.ws.readyState !== WebSocket.OPEN) return false;
+  S.ws.send(JSON.stringify(obj));
+  S.sent++;
+  // 录制中: 把发出的控制指令连同相对时间一起存下来
+  if (S.rec.on) {
+    S.rec.frames.push({ t: Math.round(performance.now() - S.rec.t0), m: obj });
+  }
+  return true;
+}
+function releaseAll() {
+  S.clutch.left.on = false; S.clutch.right.on = false;
+  S.dpOut.left = null; S.dpOut.right = null;
+  S.dqOut.left = null; S.dqOut.right = null;
+  // 位置模式: 释放 = 保持当前目标, 绝不能回零 (回零等于回抓到基准)
+  // 总是发: 页面离合标记可能已经丢了, 桥接端 end_grab 是幂等的, 确保不会残留 grab
+  wsSend({ type: "release", side: "both" });
+}
+
+// ================================================================ 裸手追踪
+// 裸手输入源的 gamepad 是 null, 只靠按钮读不到任何东西, 必须用捏合距离。
+// 捏合值当作 deadman (握持) —— 单手捏住才能动, 松开即停。
+function handPinch(frame, hand) {
+  try {
+    const t = hand.get("thumb-tip"), i = hand.get("index-finger-tip");
+    if (!t || !i) return null;
+    const a = frame.getPose(t, S.refSpace), b = frame.getPose(i, S.refSpace);
+    if (!a || !b) return null;
+    const d = Math.hypot(
+      a.transform.position.x - b.transform.position.x,
+      a.transform.position.y - b.transform.position.y,
+      a.transform.position.z - b.transform.position.z);
+    return Math.max(0, Math.min(1, (0.060 - d) / (0.060 - 0.015)));
+  } catch (_) { return null; }
+}
+
+// ================================================================ 手柄读取
+function readGamepad(src) {
+  const out = { trigger: 0, grip: 0, stick: [0, 0], touch: [0, 0],
+                a: false, b: false, stickClick: false, mapping: "" };
+  const gp = src && src.gamepad;
+  if (!gp) return out;
+  const ax = gp.axes || [], bt = gp.buttons || [];
+  const bval = (i) => (bt[i] && typeof bt[i].value === "number") ? bt[i].value : 0;
+  const bpress = (i) => !!(bt[i] && bt[i].pressed);
+  out.mapping = gp.mapping || "";
+
+  if (out.mapping === "xr-standard") {
+    // W3C WebXR Gamepads Module §3.3 "xr-standard" 映射里
+    //   buttons[0] = 主扳机, buttons[1] = 握持/挤压, buttons[3] = 摇杆按压,
+    //   axes[2..3] = 摇杆 X/Y。
+    // 但 Quest 3 实测上报 12~13 个按钮, **前 7 个全是占位(恒 0)**,
+    // 真正的扳机/握持在 7/8 号位:
+    //   bt=[0,0,0,0,0,0,0, 1, 0.16, 1, 1, 0, 0]
+    // 死读 0/1 会永远读到 0 -> 握持(deadman)永不成立 ->
+    // 机械臂不跟手、底盘和升降台推了也一个字都不发(它们都过 deadman)。
+    // 所以按"哪个位置有模拟量"自动选, 两种布局都能用。
+    const nBt = bt.length;
+    out.trigger = clamp01(bval(0));
+    out.grip = clamp01(bval(1));
+    out.stick = [ax[2] || 0, -(ax[3] || 0)];
+    out.touch = [ax[0] || 0, ax[1] || 0];
+    out.stickClick = bpress(3);
+    out.a = bpress(4);
+    out.b = bpress(5);
+    out.layout = "std" + nBt;
+  } else {
+    // 非标准映射 (mapping === ""): 布局由厂商决定, 退回旧版常见排布。
+    // 注意不能用 max() 把摇杆和扳机混在一起 —— 推摇杆会误触发扳机。
+    out.trigger = clamp01(bval(0) || (ax.length > 2 ? ax[2] : 0));
+    out.grip = clamp01(bval(1) || (ax.length > 3 ? ax[3] : 0));
+    out.stick = [ax[0] || 0, -(ax[1] || 0)];
+    out.stickClick = bpress(3);
+    out.a = bpress(4);
+    out.b = bpress(5);
+  }
+  return out;
+}
+
+// ---- 位形动作 (to_safe / reset) 跟踪 ----
+// 页面发出 to_safe / reset 时记下当前 pose_moves 计数; 在桥接报告该计数
+// 增加 (= 动作做完) 之前, 离合一律禁用。不用 resetting 单打独斗的原因:
+// status 是 4Hz, 刚发出的动作最多 250ms 后才会看到 resetting, 而用户此时
+// 正按着握持, 会立刻又建一次"运动前姿态"的基准。
+function markPoseMove() {
+  S.aux.poseSeq = (S.bot && S.bot.aux && S.bot.aux.pose_moves) || 0;
+  S.aux.poseSeen = false;
+  S.aux.poseAt = performance.now();
+}
+
+// true = 位形动作还没做完。
+// 完成判定三条路, 保证新旧桥接都能用:
+//   * 新桥接: status.aux.pose_moves 增加 (最准);
+//   * 旧桥接 (没有 pose_moves): 退回 status.aux.resetting 的 true -> false 沿;
+//   * 都拿不到: 8s 超时兜底。
+// 注: 旧桥接的 head_loop 在 resetting 期间会丢掉头部目标, 所以必须等动作
+// 真正结束再发"头部回中", 否则那条指令会被吞掉 (表现就是头不回正)。
+function poseMoveBusy() {
+  const A = S.aux;
+  if (A.poseSeq < 0) return false;
+  const aux = (S.bot && S.bot.aux) || {};
+  if (aux.resetting) A.poseSeen = true;
+  const known = typeof aux.pose_moves === "number";
+  const done = (known && aux.pose_moves > A.poseSeq)
+            || (A.poseSeen && !aux.resetting)
+            || performance.now() - A.poseAt > 8000;
+  if (done) {
+    A.poseSeq = -1;
+    A.poseSeen = false;
+    return false;
+  }
+  return true;
+}
+
+function updateArm(side, poseObj, gp) {
+  const st = S.clutch[side];
+
+  // 桥接正在做关节空间位形动作 (to_safe / reset) 时, 离合一律无效。
+  // 原因: 动作期间伺服线程不写末端; 若此时建基准, 动作一结束机械臂就会被
+  // "旧基准 + 手部增量"拉回运动前的位置 (与历史上"复位后仍在发 delta"同类)。
+  // 动作结束后再按住握持 -> 以当时(安全位/零位)的姿态重新建基准。
+  // poseMoveBusy() 是页面自己请求的动作的本地跟踪; status 的 resetting 是 4Hz,
+  // 单靠它会漏掉刚发出的那 0~250ms (用户正按着握持时会立刻又建一次基准)。
+  if (poseMoveBusy() || (S.bot && S.bot.aux && S.bot.aux.resetting)) {
+    if (st.on) {
+      wsSend({ type: "release", side: side });
+      log(`${side} 位形动作中, 离合已松开`);
+    }
+    st.on = false; st.p0 = null; st.q0 = null;
+    S.dpOut[side] = null;
+    S.dqOut[side] = null;
+    S.smDp[side] = null;
+    S.smDq[side] = null;
+    S.prevHand[side] = null;
+    return;
+  }
+
+  // 只有「接管」态离合才有效; 待机 / 暂停 -> 强制松开 (保持当前位置)
+  const gripv = (S.mode === "takeover") ? gp.grip : 0;
+  const want = st.on ? (gripv > CFG.RELEASE) : (gripv > CFG.ENGAGE);
+
+  if (!want) {
+    if (st.on) {
+      log(`${side} 松开握持, 保持当前位置`);
+      wsSend({ type: "release", side: side });
+    }
+    st.on = false; st.p0 = null; st.q0 = null;
+    S.dpOut[side] = null;
+    S.dqOut[side] = null;
+    S.smDp[side] = null;
+    S.smDq[side] = null;
+    S.prevHand[side] = null;
+    return;
+  }
+  if (!st.on) {
+    st.on = true;
+    st.p0 = { x: poseObj.position.x, y: poseObj.position.y, z: poseObj.position.z };
+    st.q0 = qToArray(poseObj.orientation);
+    S.smDp[side] = null;
+    S.smDq[side] = null;
+    S.prevHand[side] = null;
+    // 让桥接以【当前末端位姿】为基准; 本帧不发 delta
+    wsSend({ type: "grab", side: side });
+    log(`${side} 抓取, 建立基准 (${st.p0.x.toFixed(3)}, ${st.p0.y.toFixed(3)}, ${st.p0.z.toFixed(3)})`);
+    return;
+  }
+
+  // ---- 保护1: 断帧 (会话暂停/唤醒/切后台) 时平移抓取基准, 让 dp 保持不变
+  // XR 帧循环暂停后恢复, 手部位姿常常会跳一下; 如果不处理, 那一跳会直接变成末端瞬移。
+  const nowMs = performance.now();
+  const prev = S.prevHand[side];
+  if (prev) {
+    const gap = nowMs - prev.t;
+    if (gap > CFG.GAP_MS) {
+      st.p0.x += poseObj.position.x - prev.x;
+      st.p0.y += poseObj.position.y - prev.y;
+      st.p0.z += poseObj.position.z - prev.z;
+      log(`${side} 断帧 ${Math.round(gap)}ms, 已平移基准 (不产生位移)`);
+    }
+  }
+  S.prevHand[side] = { x: poseObj.position.x, y: poseObj.position.y,
+                       z: poseObj.position.z, t: nowMs };
+
+  // ---- 平移: 手的位移【直接】对应末端位移 (不乘速度增益, 不积分)
+  const dp = [poseObj.position.x - st.p0.x,
+              poseObj.position.y - st.p0.y,
+              poseObj.position.z - st.p0.z];
+  let rawDp = mapVec(dp).map((c) => c * CFG.SCALE);
+
+  // 低通: 头显姿态噪声约 0.1 度/0.5mm, 位置式映射会原样变成目标抖动,
+  // 控制器每次追这个抖动 -> 腕关节发出卡顿声。平滑后再发。
+  if (!S.smDp[side]) S.smDp[side] = rawDp.slice();
+  const a = CFG.SMOOTH;
+  // 保护2: 限制目标变化速率。跟踪跳变最多让目标以 MAX_RATE 追赶,
+  // 机械臂会滑过去而不是瞬移过去。
+  const nowF = nowMs;
+  const dtf = S.lastFrameT ? Math.min((nowF - S.lastFrameT) / 1000, CFG.GAP_MS / 1000) : 0.016;
+  const maxStep = CFG.MAX_RATE * dtf;
+  S.smDp[side] = S.smDp[side].map((v, i) => {
+    let step = (rawDp[i] - v) * a;
+    if (step > maxStep) { step = maxStep; }
+    else if (step < -maxStep) { step = -maxStep; }
+    return v + step;
+  });
+
+  // ---- 旋转: 手的相对转角【直接】对应末端转角
+  const qrel = qMul(qInv(st.q0), qToArray(poseObj.orientation));
+  let [axis, ang] = axisAngle(qrel);
+  if (ang > CFG.MAX_ROT) ang = CFG.MAX_ROT;
+  const rawDq = qFromAxisAngle(mapVec(axis), ang);
+
+  if (!S.smDq[side]) S.smDq[side] = rawDq.slice();
+  const nextDq = qNlerp(S.smDq[side], rawDq, a);
+  // 限速必须限制【每帧增量】, 不能限制绝对角度 ——
+  // 否则 MAX_WRATE*dt 会变成腕部能转的总角度上限 (约 2 度), 手腕等于被锁死。
+  const prevA = axisAngle(S.smDq[side]);
+  const nextA = axisAngle(nextDq);
+  const maxRot = CFG.MAX_WRATE * dtf;
+  let dAng = nextA[1] - prevA[1];
+  if (dAng > maxRot) dAng = maxRot;
+  else if (dAng < -maxRot) dAng = -maxRot;
+  S.smDq[side] = qFromAxisAngle(nextA[0], Math.max(0, prevA[1] + dAng));
+
+  S.dpOut[side] = S.smDp[side].map(r4);
+  S.dqOut[side] = S.smDq[side].map(r4);
+}
+
+// 归一化线性插值 (角度很小时与 slerp 差别可忽略, 但便宜得多)
+function qNlerp(a, b, t) {
+  let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  const s = dot < 0 ? -1 : 1;
+  const o = [
+    a[0] + (b[0] * s - a[0]) * t,
+    a[1] + (b[1] * s - a[1]) * t,
+    a[2] + (b[2] * s - a[2]) * t,
+    a[3] + (b[3] * s - a[3]) * t,
+  ];
+  const n = Math.hypot(o[0], o[1], o[2], o[3]) || 1;
+  return [o[0] / n, o[1] / n, o[2] / n, o[3] / n];
+}
+
+// 由轴角构造四元数
+function qFromAxisAngle(axis, ang) {
+  const n = Math.hypot(axis[0], axis[1], axis[2]);
+  if (n < 1e-9 || Math.abs(ang) < 1e-9) return [0, 0, 0, 1];
+  const s = Math.sin(ang / 2) / n;
+  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(ang / 2)];
+}
+
+// 把所有已抓取的手的位姿增量发给桥接
+function sendDeltas(force) {  const now = performance.now();
+  if (!force && now - S.lastSend < 1000 / CFG.SEND_HZ) return;
+  const msg = { type: "delta" };
+  let any = false;
+  for (const side of ["left", "right"]) {
+    if (!S.clutch[side].on) continue;
+    if (!S.dpOut[side]) continue;
+    msg[side] = { dp: S.dpOut[side], dq: S.dqOut[side] };
+    any = true;
+  }
+  if (any) {
+    S.lastSend = now;
+    wsSend(msg);
+  }
+}
+
+// ================================================================ 外围子系统
+// 夹爪: 扳机 -> 0..GRIP_MAX 绝对位置
+// 底盘: 左摇杆 (上推前进 / 左右转向), 需持续下发, 停发即停
+// 升降: 右摇杆 Y, 积分成绝对位置
+// 头部: 头显朝向相对进入 VR 时的参考方向, 弧度
+// 复位: 长按 B/Y
+function updateAux(frame, dtf) {
+  const A = S.aux;
+
+  // ---- 夹爪: 先用机器人实际位置初始化左右两只 ----
+  // 否则第一次"碰过扳机"时, 指令里另一只臂的值还是 0, 会把那只夹爪一起拽过去。
+  if (!A.gripInit) {
+    const ga = S.bot && S.bot.aux_actual && S.bot.aux_actual.grip;
+    if (ga && typeof ga.left === "number" && typeof ga.right === "number") {
+      A.grip = { left: Math.max(0, ga.left), right: Math.max(0, ga.right) };
+      A.gripInit = true;
+    }
+  }
+
+  // ---- 夹爪 (扳机) ----
+  // 核心: 扳机的"静止值"不能当成指令。
+  //   (1 - 0) * 1.5 = 1.5 是一个真实的运动指令, 会在连接/丢跟踪恢复时
+  //   把夹爪瞬间弹到全开。所以必须先"碰过扳机"才开始跟随, 否则完全不动。
+  for (const side of ["left", "right"]) {
+    const it = S.inputs[side];
+    if (!it || !it.tracked) continue;              // 丢跟踪: 保持不动
+    // 解锁(按住握持 = 机械臂跟手)时夹爪才可用;
+    // 锁定(松开握持)时机械臂和夹爪都保持当前状态 —— 一条指令都不发,
+    // 桥接侧是绝对目标, 自然停在原地。
+    // 进锁定时把"已接管"标志清掉: 再解锁要先动一下扳机才重新接管,
+    // 免得夹爪立刻跳到扳机当前位置上。
+    if (!S.clutch[side].on) { A.gripOn[side] = false; continue; }
+    const t = it.trig;
+    if (!A.gripOn[side]) {
+      if (t <= CFG.GRIP_TOUCH) continue;           // 没碰过扳机 -> 一个指令都不发
+      A.gripOn[side] = true;                       // 碰了就从此跟随
+    }
+    const v = (CFG.GRIP_INVERT ? t : (1 - t)) * CFG.GRIP_MAX;
+    if (Math.abs(v - A.grip[side]) > 0.10) {
+      A.grip[side] = v;
+      wsSend({ type: "gripper",
+               left: +A.grip.left.toFixed(2),
+               right: +A.grip.right.toFixed(2) });
+    }
+  }
+
+  // ---- 头部 ----
+  if (S.headMode === "stick") {
+    // 手柄模式: 锁住头显; 按住 Y(左手下键) + 右摇杆控制
+    const yHeld = heldKey("left", "b");
+    const ri = S.inputs.right;
+    const rs = (ri && ri.tracked) ? ri.stick : [0, 0];
+    if (yHeld && (Math.abs(rs[0]) > 0.15 || Math.abs(rs[1]) > 0.15)) {
+      let hy = A.head[1] - rs[0] * CFG.HEAD_RATE * dtf;
+      let hp = A.head[0] + rs[1] * CFG.HEAD_RATE * dtf;
+      hy = Math.max(-CFG.HEAD_YAW_MAX, Math.min(CFG.HEAD_YAW_MAX, hy));
+      hp = Math.max(CFG.HEAD_PITCH_MIN, Math.min(CFG.HEAD_PITCH_MAX, hp));
+      if (Math.abs(hy - A.head[1]) > 0.005 || Math.abs(hp - A.head[0]) > 0.005) {
+        A.head = [hp, hy];
+        wsSend({ type: "head", pitch: +hp.toFixed(3), yaw: +hy.toFixed(3) });
+      }
+    }
+    // HUD 显示相对基准的量: 复位/重新接管/切模式处为 0
+    A.rel = [A.head[0] - A.headBase[0], A.head[1] - A.headBase[1]];
+  } else {
+    const vp = frame.getViewerPose(S.refSpace);
+    if (vp) {
+      const m = vp.transform.matrix;
+      const fx = -m[8], fy = -m[9], fz = -m[10];      // 前方 = -Z 列
+      const yaw = Math.atan2(fx, -fz);
+      const pitch = Math.asin(Math.max(-1, Math.min(1, fy)));
+      if (!A.headRef) A.headRef = { yaw, pitch };
+      let dy = yaw - A.headRef.yaw;
+      while (dy > Math.PI) dy -= 2 * Math.PI;
+      while (dy < -Math.PI) dy += 2 * Math.PI;
+      // 机器人 HeadPose.yaw 正 = 右转; 头显 yaw 正 = 向右 -> 取反
+      // 机器人 HeadPose.pitch 正 = 抬头; 头显 pitch 正 = 抬头 -> 同号
+      // 目标 = 基准 (接管/复位时的机器人头部位置) + 相对头显的增量
+      let hy = A.headBase[1] - dy;
+      let hp = A.headBase[0] - (pitch - A.headRef.pitch);   // 实测上下相反, 取反
+      hy = Math.max(-CFG.HEAD_YAW_MAX, Math.min(CFG.HEAD_YAW_MAX, hy));
+      hp = Math.max(CFG.HEAD_PITCH_MIN, Math.min(CFG.HEAD_PITCH_MAX, hp));
+      A.rel = [hp - A.headBase[0], hy - A.headBase[1]];
+      // 0.02 rad (1.1°) 的量化台阶在转头时很明显 -> 一顿一顿。
+      // 0.006 rad ≈ 0.34°, 配合桥接 50Hz 的 head_loop 基本连续。
+      if (Math.abs(hy - A.head[1]) > 0.006 || Math.abs(hp - A.head[0]) > 0.006) {
+        A.head = [hp, hy];
+        wsSend({ type: "head", pitch: +hp.toFixed(3), yaw: +hy.toFixed(3) });
+      }
+    }
+  }
+
+  // ---- 回中后连发 3s ----
+  // 回中是一次大跳变 (最多 1.12rad), 桥接只对"变化后 0.6s"重复下发;
+  // 若头部伺服没在 0.6s 内走到位就会停在半路。这里以 10Hz 续发同一个目标。
+  // 3s 还有第二个作用: 万一页面把"动作完成"判早了 (旧桥接在 resetting 期间
+  // 会丢头部目标), 这些续发能一直覆盖到机械臂回位结束, 回中不会丢。
+  if (A.headHoldUntil) {
+    const nowH = performance.now();
+    if (nowH > A.headHoldUntil) {
+      A.headHoldUntil = 0;
+    } else if (nowH - A.headSentAt > 100) {
+      A.headSentAt = nowH;
+      wsSend({ type: "head", pitch: +A.head[0].toFixed(3),
+               yaw: +A.head[1].toFixed(3) });
+    }
+  }
+
+  // ---- 底盘 (左摇杆) ----
+  // 不和握持绑定: 与头部一样随时可控制。
+  // 代价是"手柄放桌上时摇杆被压住"也会生效, 所以死区放大到 0.25 兜一下。
+  const li = S.inputs.left;
+  const ls = (li && li.tracked) ? li.stick : [0, 0];
+  const DEAD = 0.25;
+  const dz = (v) => (Math.abs(v) < DEAD ? 0 : (v - Math.sign(v) * DEAD) / (1 - DEAD));
+  const vx = dz(ls[1]) * CFG.CHASSIS_VMAX;
+  const vyaw = -dz(ls[0]) * CFG.CHASSIS_WMAX;
+  const moving = Math.abs(vx) > 0.005 || Math.abs(vyaw) > 0.005;
+  if (moving || A.chassis[0] !== 0 || A.chassis[1] !== 0) {
+    const now = performance.now();
+    if (now - A.lastChassisAt > 33) {          // 30Hz
+      A.lastChassisAt = now;
+      A.chassis = moving ? [vx, vyaw] : [0, 0];
+      wsSend({ type: "chassis", vx: +A.chassis[0].toFixed(3),
+               vyaw: +A.chassis[1].toFixed(3) });
+    }
+  }
+
+  // ---- 升降台 (右摇杆 Y) ----
+  // 同样不和握持绑定
+  if (!A.liftInit) {
+    const act = S.bot && S.bot.aux_actual && S.bot.aux_actual.lift;
+    if (typeof act === "number") { A.lift = act; A.liftInit = true; }
+  }
+  const ri = S.inputs.right;
+  const rs = (ri && ri.tracked) ? ri.stick : [0, 0];
+  if (A.liftInit && Math.abs(rs[1]) > 0.25) {
+    A.lift = Math.max(0, Math.min(CFG.LIFT_MAX, A.lift + rs[1] * CFG.LIFT_RATE * dtf));
+    const now = performance.now();
+    if (now - A.lastLiftAt > 80) {             // 12Hz
+      A.lastLiftAt = now;
+      wsSend({ type: "lift", pos: +A.lift.toFixed(3) });
+    }
+  }
+
+  // ---- 退出接管后: 等机械臂真正回零, 再把头部左右回中 ----
+  // 回零过程里头部保持可动 (与机械臂解耦); poseMoveBusy() 变 false 即表示
+  // 桥接已完成一次关节位形动作。此时才把机器人头部 yaw 拉回中间 (0) 并重建
+  // 左右基准, 俯仰保持不变。
+  if (A.centerOnDone && !poseMoveBusy()) {
+    centerHeadOnReset();
+    log("回零完成: 头部左右已回中 (yaw=0)");
+  }
+
+  // ---- 模式与按键（接管 / 暂停 / 复位零位 / to_safe / 录制） ----
+  updateMode(dtf);
+}
+
+// ================================================================ 模式 / 按键
+// 语义（全项目统一）:
+//   reset   = 回零位 (zero)      —— 任何时候说 reset 都指这个
+//   to_safe = 回安全位形 (safe)
+//
+// 按键:
+//   长按 X          接管: zero -> safe (进入接管; 头部左右回正)
+//   接管/暂停 长按 X   复位零位 (reset) + 退出接管 (头部保持可动, 回零后左右回中)
+//   接管/暂停 短按 X   暂停 / 恢复 (暂停时离合无效)
+//   长按 A+B        to_safe (回安全位形; 保持接管态、不碰头部; 离合按住时忽略)
+//   长按 A          开始 / 结束录制
+//   长按 B          丢弃本轮录制
+//
+// 头部与双臂解耦: 桥接的 to_safe / reset 只做机械臂关节运动 (不再 set_head 0);
+// 位形运动期间头部照常跟随 (桥接 head_loop 也不再被 resetting 阻塞)。
+// 退出接管时, 由页面在回零完成后把机器人头部 yaw 回中 (0) 并重建基准。
+function heldKey(side, key) {
+  const inp = S.inputs[side];
+  return !!(inp && inp.tracked && inp[key]);
+}
+
+function updateMode(dtf) {
+  const now = performance.now();
+  const B = S.btn;
+
+  // 录制提示 3s 后自动消失
+  if (S.rec.flash && now - S.rec.flashAt > 3000) {
+    S.rec.flash = "";
+    S.hudDirty = true;
+  }
+
+  const x = heldKey("left", "a");     // X (左手上键)
+  const a = heldKey("right", "a");    // A (右手上键)
+  const b = heldKey("right", "b");    // B (右手下键)
+  const ab = a && b;
+  const holdMs = CFG.HOLD * 1000;
+  const shortMs = CFG.SHORT * 1000;
+
+  // ---- X: 接管 / 复位零位 / 暂停 ----
+  if (x && !B.xDown) { B.xDown = true; B.xT = now; B.xLong = false; }
+  if (x && !B.xLong && now - B.xT > holdMs) {
+    B.xLong = true;
+    if (S.mode === "idle") {
+      // 回零/回安全位还没做完时不要接管: 桥接会拒绝这次的 to_safe,
+      // 机械臂会停在零位 (病态位形, 不可做笛卡尔微动)。等动作完成再说。
+      if (poseMoveBusy() || (S.bot && S.bot.aux && S.bot.aux.resetting)) {
+        log("位形动作进行中, 等回位结束后再长按 X 接管");
+        S.hudDirty = true;
+      } else {
+        enterTakeover();
+      }
+    } else {
+      exitTakeoverToZero();
+    }
+  }
+  if (!x && B.xDown) {
+    B.xDown = false;
+    if (!B.xLong && now - B.xT < shortMs && S.mode !== "idle") togglePause();
+    B.xLong = false;
+  }
+
+  // ---- A+B: to_safe (优先于 A / B 单独动作) ----
+  if (ab) {
+    if (!B.abDown) { B.abDown = true; B.abT = now; B.abLong = false; }
+    if (!B.abLong && now - B.abT > holdMs) {
+      B.abLong = true;
+      // 离合按住 (= 机械臂正在跟手) 时不允许 A+B 回正: 先松开握持, 让机械臂
+      // 锁定在原地, 再长按 A+B 回安全位。离合松开才是回基准点的前提。
+      const clutched = S.clutch.left.on || S.clutch.right.on;
+      if (S.mode === "takeover" && clutched) {
+        log("离合按住中, A+B to_safe 已忽略 (先松开握持)");
+        S.hudDirty = true;
+      } else {
+        toSafeKeepTakeover();
+      }
+    }
+  } else {
+    B.abDown = false; B.abLong = false;
+  }
+
+  // ---- A: 录制开关 ----
+  if (a && !b) {
+    if (!B.aDown) { B.aDown = true; B.aT = now; B.aLong = false; }
+    if (!B.aLong && now - B.aT > holdMs) { B.aLong = true; toggleRecord(); }
+  } else {
+    B.aDown = false; B.aLong = false;
+  }
+
+  // ---- B: 丢弃本轮录制 ----
+  if (b && !a) {
+    if (!B.bDown) { B.bDown = true; B.bT = now; B.bLong = false; }
+    if (!B.bLong && now - B.bT > holdMs) { B.bLong = true; discardRecording(); }
+  } else {
+    B.bDown = false; B.bLong = false;
+  }
+}
+
+function setMode(mode) {
+  if (S.mode === mode) return;
+  S.mode = mode;
+  S.hudDirty = true;
+}
+
+// 机器人头部当前【目标】(status 的 aux.head, 3 位小数)。
+// 页面刚刷新、A.head 还是 0 时用它兜底, 免得把头部拉回 0。
+function headTarget() {
+  const h = S.bot && S.bot.aux && S.bot.aux.head;
+  return (Array.isArray(h) && h.length >= 2 && isFinite(h[0]) && isFinite(h[1]))
+    ? [h[0], h[1]] : null;
+}
+
+// 头部当前目标: 优先用页面自己最近一次下发的绝对目标 —— status 是 4Hz,
+// 正在转头时最多落后 250ms (0.8rad/s 下约 0.2rad), 拿它当基准会让头"回跳"。
+// 还没建立过基准(刚加载)时才退回桥接上报的目标。
+function currentHeadTarget() {
+  const A = S.aux;
+  if (A.headInited) return [A.head[0], A.head[1]];
+  const t = headTarget();
+  return t || [A.head[0], A.head[1]];
+}
+
+function enterTakeover() {
+  // 接管时头部左右回正 (yaw=0, 俯仰不变): 即使头正偏在一个扭曲的角度,
+  // 进入接管也先摆正。立刻发一次 (新桥接在关节回位期间也接受头部指令),
+  // 回安全位完成后再补一次 (旧桥接会丢掉回位期间的头部指令)。
+  const A = S.aux;
+  centerHeadOnReset();                  // 立刻回正 + 左右基准归 0
+  A.centerOnDone = true;                // 回安全位完成后再补一次
+  setMode("takeover");
+  wsSend({ type: "to_safe" });          // 接管 = zero -> safe
+  markPoseMove();                       // 动作做完前离合禁用
+  log("接管: zero -> safe (头部左右回正)");
+}
+
+// 头部左右回正: 机器人头部 yaw 归 0 (俯仰保持不变), 页面左右基准随之为 0。
+// 用于「进入接管」和「退出接管 + 机械臂回零完成」两处; 其它地方
+// (to_safe / 切模式) 只换参考系, 不动头部 (头部与机械臂解耦)。
+function centerHeadOnReset() {
+  const A = S.aux;
+  const pitch = A.head[0];                 // 俯仰保持当前目标, 只回中左右
+  A.head = [pitch, 0];
+  A.headBase = [pitch, 0];                 // 左右基准 = 中间 0
+  A.headInited = true;
+  A.headRef = null;
+  A.rel = [0, 0];
+  A.centerOnDone = false;
+  A.headHoldUntil = performance.now() + 3000;   // 大跳变 + 覆盖回位窗口, 续发 3s
+  wsSend({ type: "head", pitch: +pitch.toFixed(3), yaw: 0 });
+  S.hudDirty = true;
+}
+
+function exitTakeoverToZero() {
+  releaseAll();
+  setMode("idle");
+  wsSend({ type: "reset" });            // reset 永远 = 回 zero (只动机械臂)
+  // 头部在回零期间保持自由; 等桥接把位形动作做完 (pose_moves 增加) 之后,
+  // 才把机器人头部 yaw 回中 + 重建左右基准 —— 不是按下去就回中。
+  S.aux.centerOnDone = true;
+  markPoseMove();
+  log("退出接管: 复位到零位 (reset); 头部保持可动, 回零完成后左右回中");
+}
+
+function togglePause() {
+  if (S.mode === "takeover") {
+    releaseAll();
+    setMode("paused");
+    log("暂停: 离合无效");
+  } else if (S.mode === "paused") {
+    setMode("takeover");
+    log("恢复接管");
+  }
+}
+
+// 长按 A+B: 双臂回安全位形。只动机械臂 —— 保持当前模式 (接管态不变)、不碰头部。
+// 必须释放离合: 否则回位结束后伺服会立刻按"旧基准 + 手部增量"把臂拉回运动前的位置。
+// 想继续操作: 重新按住握持, 就以安全位为新基准 (位形运动期间离合被禁用)。
+function toSafeKeepTakeover() {
+  releaseAll();
+  wsSend({ type: "to_safe" });
+  markPoseMove();                       // 动作做完前离合禁用
+  log("to_safe: 双臂回安全位形 (保持" +
+      (S.mode === "idle" ? "未激活" : (S.mode === "paused" ? "暂停" : "接管")) + ")");
+}
+
+// ---- 录制: 直接控制 PC relay 的官方录包 (A/B 长按) ----
+// 本地仍缓存发出的控制指令, 供 window.saveRecording() 导出浏览器 JSON。
+async function toggleRecord() {
+  const R = S.rec;
+  const starting = !R.on;
+  try {
+    const r = await fetch("/api/action", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: starting ? "record_start" : "record_stop" }),
+    });
+    const j = await r.json();
+    if (starting) {
+      if (j.ok) {
+        R.on = true; R.t0 = performance.now(); R.frames = [];
+        R.dir = j.dir || null; R.flash = "REC 开始";
+        log("数采开始: " + (j.bag || ""));
+      } else {
+        R.flash = "数采启动失败";
+      }
+    } else {
+      R.on = false;
+      if (j.dir) R.dir = j.dir;
+      R.flash = "REC 结束 " + (j.frames || 0) + " 帧";
+      log("数采结束 -> " + (j.dir || ""));
+    }
+  } catch (e) {
+    R.flash = "数采请求失败";
+  }
+  R.flashAt = performance.now();
+  S.hudDirty = true;
+}
+
+async function discardRecording() {
+  const R = S.rec;
+  R.on = false;
+  R.frames = [];
+  R.flash = "已丢弃本轮录制";
+  R.flashAt = performance.now();
+  S.hudDirty = true;
+  try {
+    await fetch("/api/action", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "record_discard" }),
+    });
+  } catch (e) { /* 离线时忽略 */ }
+  log("已丢弃本轮录制");
+}
+
+function saveRecording() {
+  const data = {
+    build: BUILD, savedAt: new Date().toISOString(), frames: S.rec.frames,
+  };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([JSON.stringify(data)], { type: "application/json" }));
+  a.download = "teleop-rec-" + Date.now() + ".json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+window.saveRecording = saveRecording;
+
+// ---- 相机: H.264/fMP4 over MSE, 每路一个隐藏 <video> ----
+const VIDEOS = {};          // cam -> {el, ms, sb, queue, codec}
+
+// HUD 画布与左右相机小窗的像素坐标 (HUD 纹理和 3D quad 必须共用这套坐标)
+const HUD_W = 1152, HUD_H = 648;
+const SIDE_W = 270, SIDE_H = 152, SIDE_X = 40, SIDE_Y = 40;
+
+function b64u8(b64) {
+  const bin = atob(b64);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+function findBytes(u8, pat) {
+  outer: for (let i = 0; i + pat.length <= u8.length; i++) {
+    for (let j = 0; j < pat.length; j++) if (u8[i + j] !== pat[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+function isInitSeg(u8) {
+  // fMP4 起始段以 ftyp 开头: [4..7] = 'ftyp'
+  return u8.length >= 8 && u8[4] === 0x66 && u8[5] === 0x74
+    && u8[6] === 0x79 && u8[7] === 0x70;
+}
+function codecOf(u8) {
+  const i = findBytes(u8, [0x61, 0x76, 0x63, 0x43]);   // 'avcC'
+  const hx = (n) => n.toString(16).padStart(2, "0");
+  if (i < 0 || i + 8 > u8.length) return "avc1.42E01E";
+  return "avc1." + hx(u8[i + 5]) + hx(u8[i + 6]) + hx(u8[i + 7]);
+}
+function videoFor(cam) {
+  let v = VIDEOS[cam];
+  if (v) return v;
+  const el = document.createElement("video");
+  el.muted = true; el.autoplay = true; el.playsInline = true;
+  // 不能 display:none —— 某些浏览器(含 Quest)对隐藏的 video 不解码帧,
+  // texImage2D 会拿到空纹理(表现就是"面板上没有头部画面")。放到屏外 2px。
+  el.style.position = "fixed";
+  el.style.left = "-10px";
+  el.style.top = "-10px";
+  el.style.width = "2px";
+  el.style.height = "2px";
+  el.style.opacity = "0.01";
+  el.style.pointerEvents = "none";
+  document.body.appendChild(el);
+  v = VIDEOS[cam] = { el, ms: null, sb: null, queue: [], codec: "", ready: false, init: [] };
+  return v;
+}
+function concatU8(arr) {
+  let n = 0;
+  for (const a of arr) n += a.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const a of arr) { out.set(a, o); o += a.length; }
+  return out;
+}
+function resetMse(cam, initU8) {
+  const v = videoFor(cam);
+  v.codec = codecOf(initU8);
+  v.queue = [initU8];
+  v.sb = null;
+  const ms = new MediaSource();
+  v.ms = ms;
+  v.el.src = URL.createObjectURL(ms);
+  ms.addEventListener("sourceopen", () => {
+    if (v.ms !== ms) return;                 // 已被更新的 init 取代
+    try {
+      v.sb = ms.addSourceBuffer('video/mp4; codecs="' + v.codec + '"');
+      v.sb.mode = "segments";
+      v.sb.addEventListener("updateend", () => {
+        // 先追直播沿再 append: flushMse 会立刻把 updating 置 true,
+        // 若先 append, 后面的 seekInto 会被 "updating" 挡掉 —— 旧逻辑的隐患。
+        seekInto(cam);
+        flushMse(cam);
+      });
+      flushMse(cam);
+      seekInto(cam);
+    } catch (e) {
+      S.lastError = "MSE " + cam + ": " + e.message;
+      log("MSE " + cam + " 失败: " + e.message);
+    }
+  });
+  v.el.play().catch(() => {});
+}
+function onH264(cam, b64) {
+  const u8 = b64u8(b64);
+  const v = videoFor(cam);
+  if (!v.ready) {
+    // init 段可能跨多个 chunk (ftyp 一片, moov 一片), 累积到出现 avcC
+    v.init = v.init || [];
+    v.init.push(u8);
+    const all = concatU8(v.init);
+    if (findBytes(all, [0x61, 0x76, 0x63, 0x43]) < 0) return;
+    v.ready = true;
+    resetMse(cam, all);
+    return;
+  }
+  v.queue.push(u8);
+  if (cam === "head") {
+    S.cam.rx = (S.cam.rx | 0) + 1;
+    S.cam.lastAt = performance.now();
+  }
+  flushMse(cam);
+}
+function flushMse(cam) {
+  const v = VIDEOS[cam];
+  if (!v || !v.sb || v.sb.updating || !v.queue.length) return;
+  try {
+    v.sb.appendBuffer(v.queue.shift());
+  } catch (e) {
+    v.queue = [];
+    try { v.ms.remove(0, Math.max(0, v.el.currentTime - 2)); } catch (_) {}
+    log("append " + cam + " 失败: " + (e && e.message ? e.message : e));
+  }
+}
+// 直播流不能用"MSE 起点"播: 那会落后缓冲区好几秒。追到直播沿。
+// 播放头目标 = buffered 末尾 − LIVE_LAG。LIVE_LAG 必须 ≥ 一个分片时长
+// (mp4mux CAM_FRAG_MS=50ms, 30fps 下实际约 2 帧 = 66ms) + 余量,
+// 否则下一片还没 append 就播到空 -> 黑一下。
+// 之前 LIVE_RESYNC=0.5: 抖动后要落后整整 0.5s 才拉回, 体感就是固定 ~0.5s 延迟。
+// 现在超过 0.18s 就拉回 0.10s, 并每 100ms 兜一次 (只追踪直播沿, 不碰历史数据)。
+// TODO(WebRTC): MSE 的下限约 0.18~0.2s; 要再低需换 WebRTC (见 HANDOVER §9 待办 11)。
+const LIVE_LAG = 0.10;      // s, 播放头目标位置 (距 buffered 末尾) = 1 分片 + 余量
+const LIVE_RESYNC = 0.18;   // s, 落后超过它才硬 seek 回 LIVE_LAG (越小延迟越低, 抖动时更易跳)
+function seekInto(cam) {
+  const v = VIDEOS[cam];
+  if (!v || !v.sb || v.sb.updating || !v.sb.buffered.length) return;
+  // 用【最后一段】buffered: 分片之间若有空洞, start(0)/end(0) 是旧范围,
+  // 拿它当目标会把播放头拉回过去, 延迟反而越追越大。
+  const n = v.sb.buffered.length;
+  const start = v.sb.buffered.start(n - 1);
+  const end = v.sb.buffered.end(n - 1);
+  const lag = end - v.el.currentTime;
+  if (v.el.currentTime < start || v.el.currentTime > end || lag > LIVE_RESYNC) {
+    v.el.currentTime = Math.max(start, end - LIVE_LAG);
+  }
+  if (v.el.paused) v.el.play().catch(() => {});
+}
+// 除了 updateend, 再定时兜一次: 视频时钟比到达慢时会慢慢积累延迟。
+// 100ms (原来是 250ms): 抖动导致的积压最多 0.2s 就会拉回, 不会一直挂着。
+setInterval(() => { for (const c of ["left", "head", "right"]) seekInto(c); }, 100);
+
+// 诊断: 头部画面的"播放头落后直播沿多少秒" + 待 append 队列 + readyState
+function camLag(cam) {
+  const v = VIDEOS[cam];
+  if (!v || !v.sb || !v.sb.buffered.length) return null;
+  const n = v.sb.buffered.length;
+  return +(v.sb.buffered.end(n - 1) - v.el.currentTime).toFixed(2);
+}
+
+// ================================================================ 渲染
+const VS = `
+attribute vec3 a_pos; attribute vec2 a_uv;
+uniform mat4 u_mvp; varying vec2 v_uv;
+void main(){ gl_Position = u_mvp * vec4(a_pos, 1.0); v_uv = a_uv; }`;
+const FS_TEX = `
+precision mediump float; uniform sampler2D u_tex; varying vec2 v_uv;
+void main(){ gl_FragColor = texture2D(u_tex, v_uv); }`;
+const FS_SOLID = `
+precision mediump float; uniform vec4 u_color; varying vec2 v_uv;
+void main(){ gl_FragColor = u_color; }`;
+
+function compile(gl, vs, fs) {
+  const mk = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+      throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+function initGl(gl) {
+  S.program.tex = compile(gl, VS, FS_TEX);
+  S.program.solid = compile(gl, VS, FS_SOLID);
+
+  // 单位方形 (两个三角形), 供 HUD 面板使用
+  S.quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, S.quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+    -0.5, -0.5, 0, 0, 1,
+     0.5, -0.5, 0, 1, 1,
+     0.5,  0.5, 0, 1, 0,
+    -0.5, -0.5, 0, 0, 1,
+     0.5,  0.5, 0, 1, 0,
+    -0.5,  0.5, 0, 0, 0,
+  ]), gl.STATIC_DRAW);
+
+  // 立方体 (供手柄方块), 只含位置
+  const c = [
+    [-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],
+    [-1,-1, 1],[1,-1, 1],[1,1, 1],[-1,1, 1],
+  ];
+  const faces = [
+    [0,1,2],[0,2,3], [5,4,7],[5,7,6], [4,0,3],[4,3,7],
+    [1,5,6],[1,6,2], [3,2,6],[3,6,7], [4,5,1],[4,1,0],
+  ];
+  const verts = [];
+  for (const f of faces) for (const i of f) verts.push(...c[i], 0, 0);
+  S.cube = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, S.cube);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+
+  // HUD 画布
+  const cv = document.createElement("canvas");
+  cv.width = HUD_W; cv.height = HUD_H;   // 16:9, 与相机画面完全对齐
+  S.hudCanvas = cv;
+  S.hudTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, S.hudTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  S.hudDirty = true;
+
+  // 头部相机纹理 (尺寸随帧变化, 用 CLAMP + LINEAR)
+  S.camTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, S.camTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  // 左右臂相机小窗纹理: 独立 3D quad, 30fps 刷新 (HUD 画布只有 8Hz,
+  // 把小视频画进 HUD 会卡成 8fps; 这里是真正的相机会跟手)。
+  S.camSideTex = {};
+  S.camSideReady = { left: false, right: false };
+  S.camSideCT = { left: -1, right: -1 };
+  for (const side of ["left", "right"]) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    S.camSideTex[side] = t;
+  }
+}
+
+function bindAttribs(gl, prog) {
+  const aPos = gl.getAttribLocation(prog, "a_pos");
+  const aUv = gl.getAttribLocation(prog, "a_uv");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0);
+  if (aUv >= 0) {
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12);
+  }
+}
+
+function drawHudTexture(gl) {
+  const cv = S.hudCanvas, g = cv.getContext("2d");
+  const b = S.bot, abort = b && b.abort;
+  const A = S.aux, act = (b && b.aux_actual) || {}, ag = act.grip || {};
+  const W = cv.width, H = cv.height;
+
+  // 配色/笔画全部对齐 vision_frozen/hud.js + cams.html:
+  //   只用 1~1.3px 细线, 白墨 0.88, 辅助色 0.42, 状态用绿/琥珀/红
+  const ink = abort ? "#ff4d4f" : "#ffffff";
+  const bright = abort ? "#ff6b6b" : "#ffffff";
+  const dim = abort ? "rgba(255,120,120,0.75)" : "rgba(255,255,255,0.85)";
+  const hair = abort ? "rgba(255,120,120,0.62)" : "rgba(255,255,255,0.62)";
+  const green = "#3fb950", amber = "#d29922";          // cams.html 的锁定/解锁
+  const boxDark = "rgba(0,0,0,0.28)";                  // 航向数字框底 (hud.js 同款)
+  const mono = "ui-monospace, SFMono-Regular, Menlo, monospace";
+
+  g.clearRect(0, 0, W, H);          // 无背景: 直接叠在相机画面上
+
+  // ---- 暗角: 与 cams.html 的 #vignette 同款。亮场景下细白线才读得清。
+  const vg = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.34,
+                                    W / 2, H / 2, Math.max(W, H) * 0.62);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(0,0,0,0.40)");
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+  const tg = g.createLinearGradient(0, 0, 0, H);
+  tg.addColorStop(0, "rgba(0,0,0,0.32)");
+  tg.addColorStop(0.14, "rgba(0,0,0,0)");
+  tg.addColorStop(0.86, "rgba(0,0,0,0)");
+  tg.addColorStop(1, "rgba(0,0,0,0.36)");
+  g.fillStyle = tg; g.fillRect(0, 0, W, H);
+
+  // 白墨压在高亮画面上会糊 —— 一层暗投影, 等价于 hud.js 的 drop-shadow
+  g.shadowColor = "rgba(0,0,0,0.9)";
+  g.shadowBlur = 3;
+
+  const cx = W / 2;
+  // HUD 显示相对基准的头部左右/俯仰: 复位、重新接管、切控制模式后都是 0
+  const yawDeg = (A.rel ? A.rel[1] : A.head[1]) * 180 / Math.PI;
+  const pitchDeg = (A.rel ? A.rel[0] : A.head[0]) * 180 / Math.PI;
+
+  // ================= 地平线 (hud.js: 中缝 + 端点短刻 + ±10/±20 极短刻) =================
+  const attTop = 112, attBot = H - 124, attMid = (attTop + attBot) / 2;
+  const pxDeg = 6, armLen = 260, gap = 26;
+  const hy = attMid - pitchDeg * pxDeg;   // 抬头时地平线下移 (方向已按实测反转)
+  g.save();
+  g.beginPath();
+  g.rect(cx - armLen - 12, attTop, (armLen + 12) * 2, attBot - attTop);
+  g.clip();
+  g.strokeStyle = ink; g.lineWidth = 1.3;
+  g.beginPath();
+  g.moveTo(cx - armLen, hy); g.lineTo(cx - gap, hy);
+  g.moveTo(cx + gap, hy); g.lineTo(cx + armLen, hy);
+  g.stroke();
+  // 端点下垂短刻线 (战斗机味的唯一保留)
+  g.beginPath();
+  g.moveTo(cx - armLen, hy); g.lineTo(cx - armLen, hy + 7);
+  g.moveTo(cx + armLen, hy); g.lineTo(cx + armLen, hy + 7);
+  g.stroke();
+  // 中缝小三角
+  g.beginPath();
+  g.moveTo(cx, hy - 5); g.lineTo(cx - 4, hy + 2); g.lineTo(cx + 4, hy + 2);
+  g.closePath(); g.stroke();
+  // ±10/±20 的极短刻线: 必须画在地平线同一处, 才会跟着 pitch 一起走
+  g.strokeStyle = hair; g.lineWidth = 1;
+  for (const d of [-20, -10, 10, 20]) {
+    const yy = hy - d * pxDeg;
+    const len = Math.abs(d) === 10 ? 26 : 16;
+    g.beginPath();
+    g.moveTo(cx - armLen, yy); g.lineTo(cx - armLen + len, yy);
+    g.moveTo(cx + armLen - len, yy); g.lineTo(cx + armLen, yy);
+    g.stroke();
+  }
+  g.restore();
+
+  // 中央十字: 四段短线 + 中心点
+  g.strokeStyle = "rgba(255,255,255,0.9)"; g.lineWidth = 1.2;
+  g.beginPath();
+  g.moveTo(cx - 11, attMid); g.lineTo(cx - 3, attMid);
+  g.moveTo(cx + 3, attMid); g.lineTo(cx + 11, attMid);
+  g.moveTo(cx, attMid - 11); g.lineTo(cx, attMid - 3);
+  g.moveTo(cx, attMid + 3); g.lineTo(cx, attMid + 11);
+  g.stroke();
+  g.fillStyle = "rgba(255,255,255,0.85)";
+  g.beginPath(); g.arc(cx, attMid, 1.6, 0, Math.PI * 2); g.fill();
+
+  // ================= 航向带 (头部 yaw; 贴近上沿, 刻度朝上) =================
+  const tapeY = 66, tapeHalf = 260, perDeg = tapeHalf / 60;   // 带内 ±60°
+  g.save();
+  g.beginPath(); g.rect(cx - tapeHalf, tapeY - 44, tapeHalf * 2, 80); g.clip();
+  g.strokeStyle = dim; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(cx - tapeHalf, tapeY); g.lineTo(cx + tapeHalf, tapeY); g.stroke();
+  const base = Math.floor(yawDeg / 5) * 5;
+  g.font = "bold 15px " + mono; g.textAlign = "center";
+  for (let d = -60; d <= 60; d += 5) {
+    const v = base + d;
+    const x = cx - (v - yawDeg) * perDeg;     // 滑动方向已按实测反转
+    const long = (v % 20 === 0);
+    g.strokeStyle = long ? ink : dim;
+    g.beginPath(); g.moveTo(x, tapeY); g.lineTo(x, tapeY - (long ? 12 : 6)); g.stroke();
+    if (long) {
+      // 贴到裁剪边上的标签会被切成半个字, 干脆不画
+      if (Math.abs(x - cx) < tapeHalf - 22) {
+        g.fillStyle = ink; g.fillText(String(Math.round(v)), x, tapeY - 20);
+      }
+    }
+  }
+  g.restore();
+  // 当前航向: 开口朝上的方框 + 数字 (hud.js 同款)
+  const hbW = 56, hbH = 28, hbY = tapeY + 4;
+  g.beginPath();
+  g.moveTo(cx - hbW / 2, hbY);
+  g.lineTo(cx - hbW / 2, hbY + hbH);
+  g.lineTo(cx + hbW / 2, hbY + hbH);
+  g.lineTo(cx + hbW / 2, hbY);
+  g.closePath();
+  g.strokeStyle = ink; g.lineWidth = 1.2; g.stroke();
+  g.fillStyle = bright; g.font = "bold 20px " + mono; g.textAlign = "center";
+  g.fillText(Math.round(yawDeg) + "\u00b0", cx, hbY + 21);
+
+  // ================= 左右相机 + 对应机械臂数据 (左上 / 右上) =================
+  const drawSide = (side) => {
+    const x0 = side === "left" ? SIDE_X : W - SIDE_X - SIDE_W;
+    const y0 = SIDE_Y;
+
+    // 视频画面由 render() 的 3D quad 画 (30fps); HUD 只负责边框/标签。
+    // 这里必须清掉暗角, 否则径向渐变会把小窗压暗。
+    if (S.camSideReady && S.camSideReady[side]) {
+      g.clearRect(x0, y0, SIDE_W, SIDE_H);
+    } else {
+      g.fillStyle = "rgba(0,0,0,0.55)";
+      g.fillRect(x0, y0, SIDE_W, SIDE_H);
+      g.font = "bold 14px " + mono; g.fillStyle = "rgba(255,255,255,0.7)";
+      g.textAlign = "center";
+      g.fillText("--", x0 + SIDE_W / 2, y0 + SIDE_H / 2);
+      g.textAlign = "left";
+    }
+    g.strokeStyle = "rgba(255,255,255,0.9)"; g.lineWidth = 1.5;
+    g.strokeRect(x0 + 0.5, y0 + 0.5, SIDE_W - 1, SIDE_H - 1);
+    g.font = "bold 14px " + mono; g.fillStyle = "#ffffff";
+    g.fillText(side === "left" ? "左" : "右", x0 + 8, y0 + 20);
+
+    // 该臂数据
+    const on = !!(S.clutch[side] && S.clutch[side].on);
+    const aim = (b && b.aim && b.aim[side]) || null;
+    const gv = (ag && ag[side] !== undefined) ? ag[side]
+             : (b && b.aux && b.aux.grip && b.aux.grip[side] !== undefined
+                ? b.aux.grip[side] : null);
+    const gripMax = (b && b.aux && b.aux.grip_max) || CFG.GRIP_MAX;
+    const open = gv === null ? null : 1 - Math.max(0, Math.min(1, gv / gripMax));
+    const y1 = y0 + SIDE_H + 26;
+    const mcx = x0 + SIDE_W / 2;
+    g.textAlign = "center";
+    g.font = "bold 20px " + mono;
+    g.fillStyle = on ? green : amber;
+    g.fillText((side === "left" ? "L-ARM " : "R-ARM ") + (on ? "解锁" : "锁定"), mcx, y1);
+    g.font = "bold 16px " + mono;
+    g.fillStyle = "#ffffff";
+    g.fillText("末端 " + (aim
+      ? [0, 1, 2].map((i) => String(Math.round(aim[i])).padStart(4, " ")).join(" ")
+      : "  --   --   --") + " mm", mcx, y1 + 24);
+    g.fillText("夹爪 " + (open === null ? "--" : open.toFixed(2)), mcx, y1 + 46);
+    g.textAlign = "left";
+  };
+  drawSide("left");
+  drawSide("right");
+
+  // ?raw=1: 调试覆盖层 —— 把候选按钮的原始值直接打在画面上。
+  // 用来确认"到底哪个索引才是扳机/握持", 不用猜也不用翻日志。
+  if (RAW_BTN) {
+    g.font = "bold 12px " + mono; g.fillStyle = amber;
+    for (const side of ["left", "right"]) {
+      const it = S.inputs[side];
+      const bt = (it && it.raw && it.raw.bt) || [];
+      const txt = (side === "left" ? "L " : "R ") +
+        [0, 1, 7, 8, 9, 10].map((i) =>
+          i + ":" + (bt[i] === undefined ? "-" : (+bt[i]).toFixed(2))).join(" ") +
+        (it ? ("  T" + (+it.trig).toFixed(2) + " G" + (+it.grip).toFixed(2)) : "  --");
+      g.textAlign = side === "left" ? "left" : "right";
+      g.fillText(txt, side === "left" ? 40 : W - 40, 252);
+    }
+    g.textAlign = "left";
+  }
+
+  // ================= 升降竖轴 (放在画面左侧偏中心) =================
+  // 只留细线刻度 + 游标 + 数字框 (框内不铺底色), 数字跟着游标走。
+  const barX = 300, barTop = 356, barBot = 480;
+  const lift = A.liftInit ? A.lift : (typeof act.lift === "number" ? act.lift : 0);
+  const t = Math.max(0, Math.min(1, lift / CFG.LIFT_MAX));
+  g.strokeStyle = dim; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(barX, barTop); g.lineTo(barX, barBot); g.stroke();
+  for (let i = 0; i <= 10; i++) {
+    const yy = barBot - (barBot - barTop) * (i / 10);
+    const long = (i % 5 === 0);
+    g.strokeStyle = long ? ink : dim;
+    g.beginPath(); g.moveTo(barX - (long ? 14 : 7), yy); g.lineTo(barX, yy); g.stroke();
+  }
+  const my = barBot - (barBot - barTop) * t;
+  g.fillStyle = ink;
+  g.beginPath();
+  g.moveTo(barX + 12, my); g.lineTo(barX + 1, my - 7); g.lineTo(barX + 1, my + 7);
+  g.closePath(); g.fill();
+  // 数字框: 只描边, 不铺底
+  const bw = 100, bh = 40, bx = barX + 22, by = my - bh / 2;
+  g.strokeStyle = ink; g.lineWidth = 1.2;
+  g.strokeRect(bx + 0.5, by + 0.5, bw, bh);
+  g.fillStyle = bright; g.font = "bold 22px " + mono; g.textAlign = "center";
+  g.fillText(lift.toFixed(2) + "m", bx + bw / 2, by + 28);
+  g.textAlign = "right";
+  g.font = "bold 14px " + mono; g.fillStyle = dim;
+  g.letterSpacing = "1.5px";
+  g.fillText("升降台", barX - 12, barTop - 14);
+  g.letterSpacing = "0px";
+
+  // ================= 底部: 标签 / 数值 / 单位 居中三段 (hud.js 同款) =================
+  const rowY = H - 66;
+  const span = 268;
+  const stateTxt = abort ? "中止"
+    : (S.mode === "idle" ? "未激活"
+       : (S.mode === "paused" ? "暂停接管"
+          : ((S.clutch.left.on || S.clutch.right.on) ? "接管" : "离合松开")));
+  const fields = [
+    ["状态", stateTxt, ""],
+    ["位移", "L" + dpLen("left") + " R" + dpLen("right"), "mm"],
+    ["底盘", (Math.abs(A.chassis[0]) > 0.01 || Math.abs(A.chassis[1]) > 0.01)
+             ? A.chassis[0].toFixed(2) : "停", ""],
+    ["俯仰", (pitchDeg >= 0 ? "+" : "") + pitchDeg.toFixed(1), "\u00b0"],
+    ["刷新率", b ? String(b.servo_hz) : "----", "Hz"],
+  ];
+  fields.forEach((f, i) => {
+    const x = cx + (i - (fields.length - 1) / 2) * span * 0.66;
+    g.textAlign = "center";
+    g.letterSpacing = "1.5px";
+    g.font = "bold 14px " + mono; g.fillStyle = dim;
+    g.fillText(f[0], x, rowY - 24);
+    g.letterSpacing = "0px";
+    g.font = "bold 26px " + mono; g.fillStyle = ink;
+    g.fillText(f[1], x, rowY);
+    g.font = "bold 12px " + mono; g.fillStyle = dim;
+    g.fillText(f[2], x, rowY + 18);
+  });
+
+  // 右下角: 只有录制中才显示 ●REC（结束/丢弃后短暂显示提示）
+  let recTxt = "";
+  if (S.rec.on) recTxt = "\u25cf REC " + S.rec.frames.length;
+  else if (S.rec.flash) recTxt = S.rec.flash;
+  if (recTxt) {
+    g.textAlign = "right";
+    g.font = "bold 16px " + mono; g.fillStyle = amber;
+    g.fillText(recTxt, W - 40, H - 14);
+    g.textAlign = "left";
+  }
+
+  gl.bindTexture(gl.TEXTURE_2D, S.hudTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  S.hudDirty = false;
+  S.hudLastText = S.mode + "|" + S.rec.on + "|" + dpLen("left") + "|"
+    + lift + "|" + yawDeg.toFixed(0);
+  return ink;
+}
+
+// ================================================================ 面板布局
+// HUD 与头部相机是【同一块屏幕】的两层, 必须同尺寸、同距离, 否则对不齐:
+//   * 相机层: 不透明, 先画, 铺满面板
+//   * HUD 层: 画布背景透明, 后画, 混合叠加在上面
+// 早期两层的距离不同 (相机 1.08m / HUD 1.00m) 且尺寸相同, 结果在头显里
+// 相机画面比 HUD 小 7.4%, 航向带和升降条飘在画面外的空白上。统一成 PANEL_*。
+//
+// 面板跟随头部 (头锁): 一直固定在视线正前方, 不会"转头就扫出视野"。
+// 距离沿用 HUD 原本的 1.00m: HUD 的字号是按这个距离排的, 改了会整体变小。
+const PANEL_DIST = 1.00;    // m, 面板到眼睛的距离
+const PANEL_W = 1.16;       // m, 面板宽 (16:9 -> 高 0.6525)
+const PANEL_Y = -0.02;      // m, 略低于视平线
+const PANEL_H = PANEL_W * 9 / 16;
+
+// 两层面板共用这一个矩阵, 才能像素级对齐
+function panelMatrix(vm) {
+  return m4mul(vm, m4mul(m4translate(0, PANEL_Y, -PANEL_DIST),
+                        m4scale3(PANEL_W, PANEL_H, 1)));
+}
+
+// 左右相机小窗的 3D quad 矩阵: 与 HUD 画布上的 SIDE_X/Y/W/H 完全对应,
+// 这样 HUD 的边框/标签和真实视频像素级重合。
+function sideMatrix(panel, side) {
+  const x0 = side === "left" ? SIDE_X : HUD_W - SIDE_X - SIDE_W;
+  const lx = (x0 + SIDE_W / 2) / HUD_W - 0.5;
+  const ly = 0.5 - (SIDE_Y + SIDE_H / 2) / HUD_H;
+  return m4mul(panel, m4mul(m4translate(lx, ly, 0.004),
+                            m4scale3(SIDE_W / HUD_W, SIDE_H / HUD_H, 1)));
+}
+
+function render(frame, gl, layer) {
+  const refSpace = S.refSpace;
+  const viewer = frame.getViewerPose(refSpace);
+  if (!viewer) return;
+  const vm = viewer.transform.matrix;
+  const panel = panelMatrix(vm);
+  S.camMat = panel;
+  S.hudMat = panel;
+
+  const abort = S.bot && S.bot.abort;
+  const col = abort ? [0.42, 0.10, 0.10] : (!S.wsOk ? [0.35, 0.10, 0.10]
+    : (!S.bot || S.bot.stale) ? [0.26, 0.21, 0.05] : [0.05, 0.09, 0.13]);
+
+  if (S.hudDirty) drawHudTexture(gl);
+
+  // 头部相机: <video> 有新帧才上传 (源是 30fps, 渲染 72/90Hz, 不必每帧拷贝)
+  const hv = VIDEOS.head && VIDEOS.head.el;
+  if (S.camTex && hv && hv.readyState >= 2 && hv.currentTime !== S.cam.lastCT) {
+    S.cam.lastCT = hv.currentTime;
+    gl.bindTexture(gl.TEXTURE_2D, S.camTex);
+    // 不要翻转! 这个 quad 的 uv 是 v=0 在上、v=1 在下 (见 initGl),
+    // 已经等价于"正常图片方向"。再叠一次 UNPACK_FLIP_Y 就会把相机画面
+    // 上下颠倒 (头显里看到的就是这个)。旧 JPEG 路径留下的 true 已去掉。
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA,
+                  gl.UNSIGNED_BYTE, hv);
+    S.cam.ready = true;
+    S.cam.w = hv.videoWidth;
+    S.cam.h = hv.videoHeight;
+    S.cam.ok = (S.cam.ok || 0) + 1;
+  }
+
+  // 左右相机: 同样只在新帧时上传
+  for (const side of ["left", "right"]) {
+    const sv = VIDEOS[side] && VIDEOS[side].el;
+    const st = S.camSideTex && S.camSideTex[side];
+    if (st && sv && sv.readyState >= 2 && sv.currentTime !== S.camSideCT[side]) {
+      S.camSideCT[side] = sv.currentTime;
+      gl.bindTexture(gl.TEXTURE_2D, st);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA,
+                    gl.UNSIGNED_BYTE, sv);
+      S.camSideReady[side] = true;
+    }
+  }
+  S.camSideMat = { left: sideMatrix(panel, "left"),
+                   right: sideMatrix(panel, "right") };
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  const ar = S.blend === "alpha-blend";       // 透视: 背景透明, 露出头显相机
+  gl.clearColor(ar ? 0 : col[0], ar ? 0 : col[1], ar ? 0 : col[2], ar ? 0 : 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.BLEND);
+
+  const hudModel = S.hudMat;                  // 与 camMat 是同一个矩阵
+
+  const nviews = viewer.views.length;
+  for (let vi = 0; vi < nviews; vi++) {
+    const view = viewer.views[vi];
+
+    // 关键: 每只眼必须用自己的视口。
+    // 双眼用同一个全屏视口时, 每只眼的非对称投影偏移会被按两倍放大,
+    // 而且落进帧缓冲的另一半 —— 症状是"左眼看到的跑到很右边, 右眼反之,
+    // 两眼图像分得太开合不上"。
+    let vp = null;
+    if (typeof layer.getViewport === "function") vp = layer.getViewport(view);
+    if (!vp) {
+      const w = Math.floor(layer.framebufferWidth / nviews);
+      vp = { x: vi * w, y: 0, width: w, height: layer.framebufferHeight };
+    }
+    gl.viewport(vp.x, vp.y, vp.width, vp.height);
+
+    // 注意: XRWebGLLayer.getProjectionMatrix() 已被移除 (Quest 的 Chromium 上
+    // 直接不是函数), 必须用 view.projectionMatrix。
+    const proj = view.projectionMatrix;
+    const vmat = view.transform.inverse.matrix;
+
+    // --- 相机画面: 底层, 不透明, 写深度
+    gl.useProgram(S.program.tex);
+    gl.bindBuffer(gl.ARRAY_BUFFER, S.quad);
+    bindAttribs(gl, S.program.tex);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(gl.getUniformLocation(S.program.tex, "u_tex"), 0);
+    const uMvp = gl.getUniformLocation(S.program.tex, "u_mvp");
+    if (S.cam.ready && S.camTex && S.camMat) {
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.bindTexture(gl.TEXTURE_2D, S.camTex);
+      gl.uniformMatrix4fv(uMvp, false, m4mul(proj, m4mul(vmat, S.camMat)));
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    // --- 左右相机小窗: 头部画面之上、HUD 之下。
+    // HUD 画布在这两个矩形里是透明的 (drawSide 里 clearRect), 所以看到的是
+    // 真实视频; HUD 只负责边框/标签, 不会把 30fps 的视频压成 8fps。
+    for (const side of ["left", "right"]) {
+      if (!S.camSideReady[side] || !S.camSideMat) continue;
+      gl.bindTexture(gl.TEXTURE_2D, S.camSideTex[side]);
+      gl.uniformMatrix4fv(uMvp, false,
+        m4mul(proj, m4mul(vmat, S.camSideMat[side])));
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    // --- HUD: 画布背景透明, 关闭深度测试 + 混合 -> 永远盖在相机上
+    // 注意: 这里【不能】再补一次"不混合"的重绘。那样会把画布的透明区域
+    // 当成黑色糊上去, 相机画面就整块被吃掉 (曾经的头显"看不到画面"就是这个)。
+    gl.bindTexture(gl.TEXTURE_2D, S.hudTex);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.DEPTH_TEST);
+    gl.uniformMatrix4fv(uMvp, false, m4mul(proj, m4mul(vmat, hudModel)));
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+
+    // --- 手柄方块
+    gl.useProgram(S.program.solid);
+    gl.bindBuffer(gl.ARRAY_BUFFER, S.cube);
+    bindAttribs(gl, S.program.solid);
+    const uColor = gl.getUniformLocation(S.program.solid, "u_color");
+    for (const side of ["left", "right"]) {
+      const pose = S.controllerPose[side];
+      if (!pose) continue;
+      const model = m4mul(m4mul(pose.transform.matrix, m4scale(0.028)), m4scale(1));
+      gl.uniformMatrix4fv(gl.getUniformLocation(S.program.solid, "u_mvp"),
+        false, m4mul(proj, m4mul(vmat, model)));
+      const on = S.clutch[side].on;
+      gl.uniform4f(uColor, on ? 0.25 : 0.45, on ? 0.85 : 0.48, on ? 0.35 : 0.52, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 36);
+    }
+  }
+}
+
+// ================================================================ 主循环
+S.controllerPose = { left: null, right: null };
+
+function onFrame(time, frame) {
+  const session = S.session;
+  if (!session) return;
+  session.requestAnimationFrame(onFrame);
+  S.frameCount += 1;
+  S.lastFrameAt = performance.now();
+  if (!S.refSpace) return;
+
+  // ---- 读取手柄并算出速度
+  S.controllerPose.left = null;
+  S.controllerPose.right = null;
+  S.inputs.left = null;
+  S.inputs.right = null;
+  S.srcCount = session.inputSources ? session.inputSources.length : 0;
+  let seen = 0;
+  for (const src of session.inputSources) {
+    const side = src.handedness;
+    if (side !== "left" && side !== "right") continue;
+    // 【必须跳过裸手】放下手柄时头显会切到 hand-tracking, 捏合值非零 ->
+    // 离合被自动吸合 -> 手的姿态漂移直接驱动机械臂。
+    if (!CFG.USE_HANDS && src.hand && src.hand.size) continue;
+    const gp = readGamepad(src);
+    const isHand = !!(src.hand && src.hand.size);
+    if (isHand) {
+      // 裸手: 用捏合当 deadman, 否则永远读不到输入
+      const pv = handPinch(frame, src.hand);
+      if (pv !== null) gp.grip = pv;
+    }
+    const space = src.gripSpace || src.targetRaySpace;
+    const pose = space ? frame.getPose(space, S.refSpace) : null;
+    S.inputs[side] = {
+      kind: isHand ? "hand" : "ctrl",
+      tracked: !!pose,
+      trig: gp.trigger, grip: gp.grip,
+      a: gp.a, b: gp.b,
+      raw: {
+        ax: ((src.gamepad && src.gamepad.axes) || []).map((v) => +Number(v || 0).toFixed(2)),
+        bt: ((src.gamepad && src.gamepad.buttons) || []).map((b) => +Number(b.value || 0).toFixed(2)),
+      },
+      pos: pose ? [pose.transform.position.x, pose.transform.position.y,
+                   pose.transform.position.z] : [0, 0, 0],
+      stick: gp.stick,
+    };
+    if (!pose) {
+      // 跟踪丢失 -> 该臂必须立刻停止, 并让桥接保持当前位置
+      if (S.clutch[side].on) {
+        log(`${side} 跟踪丢失, 保持位置`);
+        S.clutch[side].on = false;
+        S.dpOut[side] = null;
+        S.dqOut[side] = null;
+        wsSend({ type: "release", side: side });
+      }
+      continue;
+    }
+    S.controllerPose[side] = pose;
+    updateArm(side, pose.transform, gp);
+    seen++;
+  }
+
+  // ---- HUD 节流重绘
+  if (performance.now() - S.lastHud > 1000 / CFG.HUD_HZ) {
+    S.lastHud = performance.now();
+    S.hudDirty = true;
+  }
+
+  // 先发指令再渲染: 渲染出问题绝不能连带把控制通道也堵死
+  const nowT2 = performance.now();
+  const dtf2 = S.lastFrameT ? Math.min((nowT2 - S.lastFrameT) / 1000, CFG.GAP_MS / 1000) : 0.016;
+  S.lastFrameT = nowT2;
+  sendDeltas(false);
+  try { updateAux(frame, dtf2); } catch (e) { S.lastError = "aux: " + e.message; }
+  render(frame, S.gl, S.layer);
+  if (seen) updateFlatUi();
+}
+
+// ================================================================ 桌面预览
+// 桌面预览按键: 在【参考系】里移动虚拟手 (x=右, y=上, z=后)
+// 与 VR 走同一条 mapVec 映射, 所以按键语义和头显一致
+const KEYMAP = {
+  KeyW: [0, 0, -1], KeyS: [0, 0, 1],     // 前 / 后  (ref -Z / +Z)
+  KeyA: [-1, 0, 0], KeyD: [1, 0, 0],     // 左 / 右  (ref -X / +X)
+  KeyR: [0, 1, 0], KeyF: [0, -1, 0],     // 上 / 下  (ref +Y / -Y)
+};
+// 桌面预览: 维护一只"虚拟手", 走和 VR 完全相同的位置模式通道
+const flatHand = { p: [0, 0, 0] };
+let flatLast = 0;
+
+function flatLoop() {
+  if (!S.flat) return;
+  requestAnimationFrame(flatLoop);
+  const now = performance.now();
+  const dt = Math.min((now - (flatLast || now)) / 1000, 0.05);
+  flatLast = now;
+
+  const dir = [0, 0, 0];
+  for (const code of S.keys) {
+    const m = KEYMAP[code];
+    if (!m || m.length === 4) continue;
+    dir[0] += m[0]; dir[1] += m[1]; dir[2] += m[2];
+  }
+  const slow = S.keys.has("ShiftLeft") || S.keys.has("ShiftRight");
+  const spd = 0.25 * (slow ? 0.3 : 1);           // 虚拟手 25cm/s
+  const n = Math.hypot(dir[0], dir[1], dir[2]);
+  if (n > 0) {
+    flatHand.p[0] += (dir[0] * spd * dt) / n;
+    flatHand.p[1] += (dir[1] * spd * dt) / n;
+    flatHand.p[2] += (dir[2] * spd * dt) / n;
+  }
+
+  const poseObj = {
+    position: { x: flatHand.p[0], y: flatHand.p[1], z: flatHand.p[2] },
+    orientation: { x: 0, y: 0, z: 0, w: 1 },
+  };
+  updateArm("left", poseObj, { grip: 1, trigger: 0, stick: [0, 0] });
+  updateArm("right", { position: { x: 0, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+            { grip: 0, trigger: 0, stick: [0, 0] });
+  sendDeltas(false);
+  updateFlatUi();
+}
+window.addEventListener("keydown", (e) => {
+  if (!S.flat) return;
+  if (e.code in KEYMAP || e.code.startsWith("Shift")) {
+    S.keys.add(e.code); e.preventDefault();
+  }
+});
+window.addEventListener("keyup", (e) => { S.keys.delete(e.code); });
+window.addEventListener("blur", () => { S.keys.clear(); releaseAll(); });
+
+// ================================================================ UI
+function updateBotUi() {
+  const b = S.bot;
+  if (!b) return;
+  const dry = b.dry_run ? "[虚拟] " : "";
+  $("s-bot").textContent = dry + (b.abort ? `✘ 中止: ${b.abort}`
+    : (b.stale ? "⚠ 无输入（保持位置）" : "✔ 在线"));
+  $("s-bot").className = b.abort ? "bad" : (b.stale ? "warn" : "ok");
+  $("s-servo").textContent = `${b.servo_hz} Hz 下发 / ${b.read_hz} Hz 读数`;
+  updateFlatUi();
+}
+function updateFlatUi() {
+  $("s-clutch").textContent =
+    `L ${S.clutch.left.on ? "ON" : "--"} · R ${S.clutch.right.on ? "ON" : "--"}`;
+}
+
+// ================================================================ WebXR 会话
+async function checkSupport() {
+  if (!window.isSecureContext) {
+    $("s-xr").textContent = "✘ 非安全上下文（需 https）";
+    $("s-xr").className = "bad";
+    return;
+  }
+  if (!navigator.xr) {
+    $("s-xr").textContent = "✘ navigator.xr 不存在";
+    $("s-xr").className = "bad";
+    return;
+  }
+  try {
+    // 优先 AR: Quest 上 immersive-ar 会开透视, 直接把头显自身相机当背景
+    let mode = null;
+    for (const m of ["immersive-ar", "immersive-vr"]) {
+      try {
+        if (await navigator.xr.isSessionSupported(m)) { mode = m; break; }
+      } catch (_) { /* 继续试下一个 */ }
+    }
+    S.sessionMode = mode;
+    $("s-xr").textContent = mode === "immersive-ar" ? "✔ AR 透视"
+      : (mode ? "✔ VR" : "✘ 不可用");
+    $("s-xr").className = mode ? "ok" : "warn";
+    $("enter").disabled = !mode;
+  } catch (e) {
+    $("s-xr").textContent = "✘ " + e.message;
+    $("s-xr").className = "bad";
+  }
+}
+
+async function enterVR() {
+  if (!navigator.xr) return;
+  try {
+    S.xrStep = "requestSession";
+    const opts = {
+      // local-floor 放进 optional: 某些版本缺失时 required 会让整个会话请求失败
+      requiredFeatures: [],
+      // ⚠ 绝对不要请求 "layers": 一旦被批准, 会话进入 layers 模式,
+      //   updateRenderState({baseLayer}) 会直接抛
+      //   "Can't use baseLayer with layers feature requested"。
+      optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"],
+    };
+    let session = null;
+    for (const m of ["immersive-ar", "immersive-vr"]) {
+      try {
+        session = await navigator.xr.requestSession(m, opts);
+        S.sessionMode = m;
+        break;
+      } catch (e) {
+        S.lastError = m + ": " + e.message;
+      }
+    }
+    if (!session) throw new Error("requestSession 失败 (ar/vr 都不行)");
+    S.session = session;
+    S.blend = session.environmentBlendMode || "opaque";
+    log("进入 XR: " + S.sessionMode + " blend=" + S.blend + " => " +
+        (S.blend === "alpha-blend" ? "头显相机透视背景" : "不透明背景"));
+
+    S.xrStep = "glContext";
+    const canvas = document.createElement("canvas");
+    let gl = canvas.getContext("webgl", { xrCompatible: true, alpha: true,
+                                          antialias: false, depth: true });
+    if (!gl) {
+      gl = canvas.getContext("webgl2", { xrCompatible: true, alpha: true,
+                                         antialias: false, depth: true });
+    }
+    if (!gl) throw new Error("WebGL 上下文创建失败 (webgl/webgl2 都是 null)");
+
+    S.xrStep = "makeXRCompatible";
+    await gl.makeXRCompatible();
+
+    S.xrStep = "initGl";
+    initGl(gl);
+
+    S.xrStep = "xrWebGLLayer";
+    const layer = new XRWebGLLayer(session, gl, { alpha: true });
+    session.updateRenderState({ baseLayer: layer });
+    S.gl = gl; S.layer = layer;
+
+    S.xrStep = "refSpace";
+    const makeRef = async () => {
+      try {
+        S.refSpace = await session.requestReferenceSpace("local-floor");
+        S.refKind = "local-floor";
+      } catch (e1) {
+        S.lastError = "local-floor 失败: " + e1.message;
+        S.refSpace = await session.requestReferenceSpace("local");
+        S.refKind = "local";
+      }
+    };
+    await makeRef();
+    session.addEventListener("reset", async () => {
+      await makeRef();
+      releaseAll();
+      setMode("idle");
+    });
+
+    session.addEventListener("end", () => {
+      log("XR 会话结束");
+      releaseAll();
+      setMode("idle");
+      S.session = null; S.refSpace = null; S.gl = null; S.layer = null;
+      S.xrStep = "ended"; S.frameCount = 0;
+      S.hudMat = null;
+      $("enter").disabled = false; $("exit").disabled = true;
+      if (S.reloadPending) location.reload();
+    });
+
+    S.xrStep = "raf";
+    session.requestAnimationFrame(onFrame);
+    S.xrStep = "done";
+    $("enter").disabled = true; $("exit").disabled = false;
+    log("已进入沉浸模式");
+  } catch (e) {
+    S.lastError = "enterVR@" + S.xrStep + ": " + (e && e.message ? e.message : e);
+    log("进入 VR 失败: " + S.lastError);
+    // 初始化失败必须主动结束会话, 否则用户会被困在黑屏里
+    try { if (S.session) S.session.end(); } catch (_) { /* ignore */ }
+  }
+}
+
+// ================================================================ 绑定
+$("enter").addEventListener("click", enterVR);
+$("exit").addEventListener("click", () => S.session && S.session.end());
+$("flat").addEventListener("click", () => {
+  S.flat = !S.flat;
+  $("flat").textContent = S.flat ? "停止桌面预览" : "桌面预览";
+  log(S.flat ? "桌面预览开始" : "桌面预览结束");
+  if (S.flat) flatLoop(); else releaseAll();
+});
+if (!window.isSecureContext) {
+  $("banner").style.display = "block";
+  document.body.style.paddingTop = "56px";
+}
+
+// ---- 诊断回传: 头显里的真实状态直接发到 PC, 不用靠人念屏幕上的小字
+setInterval(() => {
+  if (!S.wsOk) return;
+  const srcs = [];
+  if (S.session && S.session.inputSources) {
+    for (const src of S.session.inputSources) {
+      const gp = src.gamepad;
+      srcs.push({
+        h: src.handedness || "?",
+        hand: !!(src.hand && src.hand.size),
+        grip: !!src.gripSpace,
+        ray: !!src.targetRaySpace,
+        pad: !!gp,
+        map: gp ? (gp.mapping || "(空)") : "-",
+        ax: gp ? Array.from(gp.axes).map((v) => +Number(v || 0).toFixed(2)) : [],
+        bt: gp ? Array.from(gp.buttons).map((b) => +Number(b.value || 0).toFixed(2)) : [],
+        prof: (src.profiles && src.profiles[0]) || "",
+      });
+    }
+  }
+  wsSend({
+    type: "diag",
+    v: BUILD,
+    inXR: !!S.session,
+    step: S.xrStep,
+    err: S.lastError,
+    ref: S.refKind,
+    frames: S.frameCount,
+    ageMs: S.lastFrameAt ? Math.round(performance.now() - S.lastFrameAt) : -1,
+    srcs,
+    got: { l: S.inputs.left ? 1 : 0, r: S.inputs.right ? 1 : 0 },
+    // 解析后的扳机/握持值 (0..1) + 检测到的按钮布局, 用来确认 deadman 是否真的按下
+    inp: {
+      l: S.inputs.left ? [+S.inputs.left.trig.toFixed(2), +S.inputs.left.grip.toFixed(2),
+                         S.inputs.left.layout || "-"] : null,
+      r: S.inputs.right ? [+S.inputs.right.trig.toFixed(2), +S.inputs.right.grip.toFixed(2),
+                          S.inputs.right.layout || "-"] : null,
+    },
+    cam: { rx: S.cam.rx | 0, ok: S.cam.ok | 0, drop: S.cam.drop | 0,
+           ready: !!S.cam.ready, err: S.cam.err || "",
+           lag: camLag("head"),
+           q: VIDEOS.head ? VIDEOS.head.queue.length : 0,
+           rs: VIDEOS.head ? VIDEOS.head.el.readyState : 0 },
+    cmdL: dpLen("left"),
+    // 手部位移增量 (机器人系, mm) —— 用来核对坐标系映射
+    cmdVec: S.dpOut.left ? S.dpOut.left.map((v) => +(v * 1000).toFixed(1)) : null,
+  });
+}, 1000);
+
+// ---- 版本检查: 服务端一改就自动换新, 不再出现"你改了我这边还是旧版"
+async function checkVersion() {
+  try {
+    const r = await fetch("/version?t=" + Date.now(), { cache: "no-store" });
+    const j = await r.json();
+    if (!j || !j.v || j.v === BUILD) return;
+    if (S.session) {
+      if (!S.reloadPending) {
+        S.reloadPending = true;
+        log("服务端有新版本, 退出 VR 后自动刷新");
+      }
+    } else {
+      location.reload();
+    }
+  } catch (_) { /* 离线时忽略 */ }
+}
+setInterval(checkVersion, 3000);
+
+connectWs();
+checkSupport();
+window.addEventListener("beforeunload", () => { releaseAll(); S.ws && S.ws.close(); });
+setInterval(updateFlatUi, 200);
+</script>
+</body>
+</html>

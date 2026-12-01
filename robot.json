@@ -1,0 +1,6 @@
+{
+  "host": "192.168.40.10",
+  "rosbridge_port": 9090,
+  "bridge_port": 9200,
+  "note": "robots IP; rewritten by start_vision.ps1 -Robot <ip>"
+}

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>X2 Quest WebXR 遥操作</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         background:#0b0d10; color:#e6edf3; display:grid; place-items:center; min-height:100vh; }
+  .card { width:min(700px,92vw); background:#12161c; border:1px solid #232a35;
+          border-radius:14px; padding:22px 24px; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  .sub { color:#8b96a5; font-size:13px; margin-bottom:18px; line-height:1.6; }
+  button { background:#2f81f7; color:#fff; border:0; border-radius:9px;
+           padding:12px 20px; font-size:16px; font-weight:600; cursor:pointer; }
+  button:disabled { background:#30363d; color:#8b949e; cursor:not-allowed; }
+  button + button { margin-left:10px; }
+  table { width:100%; border-collapse:collapse; margin-top:14px; font-size:13px; }
+  td { padding:5px 6px; border-bottom:1px solid #1d232c; }
+  td:first-child { color:#8b96a5; width:46%; }
+  .ok { color:#3fb950; } .bad { color:#f85149; } .warn { color:#d29922; }
+  code { background:#1b212a; padding:1px 5px; border-radius:4px; font-size:12px; }
+  pre { background:#0d1117; border:1px solid #232a35; border-radius:8px;
+        padding:10px; font-size:12px; max-height:150px; overflow:auto; margin-top:14px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>X2 Quest WebXR 遥操作</h1>
+  <div class="sub">
+    WebXR → WebSocket → UDP → <code>x2_quest_bridge</code>。与原生 APK 输出同一套
+    <code>nova_quest_openxr_sample_v1</code> schema，两者可互换；额外带 <code>head</code> 字段，头追自动启用。
+  </div>
+
+  <button id="enter" disabled>进入 VR（Enter）</button>
+  <button id="exit" disabled>退出 VR</button>
+
+  <table>
+    <tr><td>WebXR 支持</td><td id="s-supported" class="warn">检测中…</td></tr>
+    <tr><td>Secure Context</td><td id="s-secure">—</td></tr>
+    <tr><td>WebSocket</td><td id="s-ws" class="warn">未连接</td></tr>
+    <tr><td>参考空间</td><td id="s-ref">—</td></tr>
+    <tr><td>输入源</td><td id="s-mode">—</td></tr>
+    <tr><td>视野内颜色</td><td id="s-color">灰=未连接 / 绿=正常 / 红=桥接无回执</td></tr>
+    <tr><td>已发送</td><td id="s-sent">0 帧</td></tr>
+    <tr><td>服务端回执</td><td id="s-ack">—</td></tr>
+  </table>
+
+  <pre id="log"></pre>
+</div>
+
+<div id="banner" style="display:none; position:fixed; top:0; left:0; right:0; z-index:9;
+     background:#7a1f1f; color:#fff; padding:10px 16px; font-size:14px; text-align:center;">
+  当前是 <b>HTTP</b>，仅用于测试网络连通性 —— WebXR 在非安全上下文下不可用。请改用 <code>https://</code> 地址。
+</div>
+
+<script>
+"use strict";
+if (!window.isSecureContext) {
+  const b = document.getElementById("banner");
+  b.style.display = "block";
+  document.querySelector(".card").style.marginTop = "56px";
+}
+const $ = (id) => document.getElementById(id);
+const log = (m) => {
+  const el = $("log");
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${m}\n` + el.textContent;
+  if (el.textContent.length > 4000) el.textContent = el.textContent.slice(0, 4000);
+};
+
+const S = {
+  ws: null, session: null, refSpace: null, layer: null, gl: null,
+  lastSend: 0, hzTarget: 60, seq: 0, sent: 0, ackHz: 0, lastAckAt: 0,
+};
+
+$("s-secure").textContent = window.isSecureContext ? "✔ secure" : "✘ 不安全，WebXR 不可用";
+$("s-secure").className = window.isSecureContext ? "ok" : "bad";
+
+// ---------------------------------------------------------------- WebSocket
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${proto}//${location.host}/ws`;
+  const ws = new WebSocket(url);
+  S.ws = ws;
+  ws.onopen = () => { $("s-ws").textContent = `✔ ${url}`; $("s-ws").className = "ok"; log("WebSocket 已连接"); };
+  ws.onclose = () => { $("s-ws").textContent = "✘ 断开，1s 后重连"; $("s-ws").className = "bad"; setTimeout(connectWs, 1000); };
+  ws.onerror = () => { $("s-ws").className = "bad"; };
+  ws.onmessage = (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.type === "stats") { S.ackHz = m.hz; S.lastAckAt = performance.now();
+        $("s-ack").textContent = `服务端收到 ${m.hz} Hz`; }
+    } catch (_) {}
+  };
+}
+function wsSend(obj) {
+  if (!S.ws || S.ws.readyState !== WebSocket.OPEN) return false;
+  S.ws.send(JSON.stringify(obj));
+  S.sent++;
+  return true;
+}
+
+// ---------------------------------------------------------------- WebXR
+async function checkSupport() {
+  if (!navigator.xr) {
+    $("s-supported").textContent = "✘ navigator.xr 不存在（必须 HTTPS 或 localhost）";
+    $("s-supported").className = "bad";
+    return;
+  }
+  try {
+    const ok = await navigator.xr.isSessionSupported("immersive-vr");
+    $("s-supported").textContent = ok ? "✔ immersive-vr" : "✘ 不支持 immersive-vr";
+    $("s-supported").className = ok ? "ok" : "bad";
+    $("enter").disabled = !ok;
+  } catch (e) {
+    $("s-supported").textContent = `✘ ${e.message}`;
+    $("s-supported").className = "bad";
+  }
+}
+
+async function enterVR() {
+  if (!navigator.xr) return;
+  try {
+    const session = await navigator.xr.requestSession("immersive-vr", {
+      requiredFeatures: ["local-floor"],
+      optionalFeatures: ["bounded-floor", "hand-tracking", "layers"],
+    });
+    S.session = session;
+
+    // 沉浸会话必须有渲染层
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl", { xrCompatible: true, alpha: false, antialias: false });
+    await gl.makeXRCompatible();
+    gl.clearColor(0.1, 0.1, 0.12, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    const layer = new XRWebGLLayer(session, gl);
+    session.updateRenderState({ baseLayer: layer });
+    S.gl = gl; S.layer = layer;
+
+    const makeRef = async () => {
+      S.refSpace = await session.requestReferenceSpace("local-floor");
+      $("s-ref").textContent = "local-floor";
+    };
+    await makeRef();
+    session.addEventListener("reset", makeRef);
+
+    session.addEventListener("end", () => {
+      log("XR 会话结束");
+      S.session = null; S.refSpace = null; S.gl = null; S.layer = null;
+      $("enter").disabled = false; $("exit").disabled = true;
+    });
+
+    session.requestAnimationFrame(onFrame);
+    $("enter").disabled = true;
+    $("exit").disabled = false;
+    log("已进入沉浸模式");
+  } catch (e) {
+    log(`进入 VR 失败: ${e.message}`);
+  }
+}
+
+// ---------------------------------------------------------------- 读取手柄
+function readGamepad(src) {
+  const gp = src.gamepad;
+  const out = { trigger: 0, grip: 0, stick: [0, 0], primary: false, secondary: false, stickClick: false };
+  if (!gp) return out;
+  const ax = gp.axes || [], bt = gp.buttons || [];
+  // Quest Touch: axes[0]=摇杆X, axes[1]=摇杆Y(正=下), axes[2]=扳机, axes[3]=握持
+  out.trigger = ax.length > 2 ? ax[2] : (bt[0] ? bt[0].value : 0);
+  out.grip    = ax.length > 3 ? ax[3] : (bt[1] ? bt[1].value : 0);
+  out.stick   = [ax[0] || 0, -(ax[1] || 0)];   // 桥接层约定: y 正 = 上推 = 前进
+  out.stickClick = !!(bt[3] && bt[3].pressed);
+  out.primary    = !!(bt[4] && bt[4].pressed);
+  out.secondary  = !!(bt[5] && bt[5].pressed);
+  return out;
+}
+
+function flat(pose) {
+  const p = pose.transform.position, o = pose.transform.orientation;
+  return { pos: [round(p.x), round(p.y), round(p.z)], quat: [round(o.x), round(o.y), round(o.z), round(o.w)] };
+}
+const round = (v) => Math.round(v * 1e5) / 1e5;
+
+function pinchValue(frame, hand, refSpace) {
+  try {
+    const t = hand.get("thumb-tip"), i = hand.get("index-finger-tip");
+    if (!t || !i) return null;
+    const a = frame.getPose(t, refSpace), b = frame.getPose(i, refSpace);
+    if (!a || !b) return null;
+    const dx = a.transform.position.x - b.transform.position.x;
+    const dy = a.transform.position.y - b.transform.position.y;
+    const dz = a.transform.position.z - b.transform.position.z;
+    const d = Math.hypot(dx, dy, dz);
+    return Math.max(0, Math.min(1, (0.060 - d) / (0.060 - 0.015)));
+  } catch (_) { return null; }
+}
+
+// ---------------------------------------------------------------- 主循环
+function onFrame(time, frame) {
+  const session = S.session;
+  if (!session) return;
+  session.requestAnimationFrame(onFrame);
+
+  const refSpace = S.refSpace;
+  if (!refSpace) return;
+
+  // ---- 渲染: 用清屏色表示状态, 兼作会话保活
+  const gl = S.gl, layer = S.layer;
+  if (gl && layer) {
+    const ackFresh = (performance.now() - S.lastAckAt) < 3000;
+    if (!S.ws || S.ws.readyState !== WebSocket.OPEN) gl.clearColor(0.35, 0.12, 0.12, 1);      // 红
+    else if (ackFresh) gl.clearColor(0.10, 0.30, 0.14, 1);                                     // 绿
+    else gl.clearColor(0.28, 0.24, 0.06, 1);                                                   // 黄
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+
+  // ---- 限频上报
+  const now = performance.now();
+  if (now - S.lastSend < 1000 / S.hzTarget) return;
+  S.lastSend = now;
+
+  const payload = {
+    schema: "nova_quest_openxr_sample_v1",
+    seq: S.seq++,
+    t: time / 1000,
+    left: { valid: false },
+    right: { valid: false },
+  };
+
+  const viewer = frame.getViewerPose(refSpace);
+  if (viewer) {
+    const o = viewer.transform.orientation;
+    payload.head = { valid: true, pos: [0, 0, 0], quat: [round(o.x), round(o.y), round(o.z), round(o.w)] };
+  }
+
+  const modes = [];
+  for (const src of session.inputSources) {
+    const side = src.handedness;
+    if (side !== "left" && side !== "right") continue;
+
+    let isHand = false, effective = null;
+    if (src.hand && src.hand.size) {
+      const wrist = src.hand.get("wrist");
+      if (wrist) { const wp = frame.getPose(wrist, refSpace); if (wp) { effective = wp; isHand = true; } }
+    }
+    if (!effective) {
+      const space = src.gripSpace || src.targetRaySpace;
+      if (space) effective = frame.getPose(space, refSpace);
+    }
+    if (!effective) continue;
+
+    const { pos, quat } = flat(effective);
+    const gp = readGamepad(src);
+    let trigger = gp.trigger;
+    if (isHand) { const pv = pinchValue(frame, src.hand, refSpace); if (pv !== null) trigger = pv; }
+
+    payload[side] = {
+      valid: true, pos, quat,
+      trigger: round(trigger), grip: round(gp.grip),
+      stick: [round(gp.stick[0]), round(gp.stick[1])],
+      primary: gp.primary, secondary: gp.secondary, stick_click: gp.stickClick,
+    };
+    modes.push(`${side}:${isHand ? "hand" : "ctrl"}`);
+  }
+
+  if (modes.length) $("s-mode").textContent = modes.join("  ");
+  $("s-sent").textContent = `${S.sent} 帧`;
+  wsSend(payload);
+}
+
+// ---------------------------------------------------------------- 绑定
+$("enter").addEventListener("click", enterVR);
+$("exit").addEventListener("click", () => S.session && S.session.end());
+connectWs();
+checkSupport();
+window.addEventListener("beforeunload", () => S.ws && S.ws.close());
+</script>
+</body>
+</html>
