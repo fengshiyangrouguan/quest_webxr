@@ -54,7 +54,6 @@ DEFAULT_SETTINGS = {
     "path": "",                  # 空 = 副本不下载, 只留机器人 bags_local
     "width": 1280,
     "bitrate": 4000,
-    "fps": 30,
     "head_mode": "headset",      # headset | stick
 }
 
@@ -203,8 +202,8 @@ def _log_diag(m: dict) -> None:
 
     print(
         f"[diag] v={m.get('v')} inXR={m.get('inXR')} step={m.get('step')} "
-        f"ref={m.get('ref')} frames={m.get('frames')} got={m.get('got')} "
-        f"cam={m.get('cam')} inp={inp_json}{err_part}",
+        f"ref={m.get('ref')} anchor={m.get('anchor')} frames={m.get('frames')} "
+        f"got={m.get('got')} cam={m.get('cam')} inp={inp_json}{err_part}",
         flush=True,
     )
     if bits:
@@ -646,7 +645,7 @@ async def action_handler(request: web.Request) -> web.Response:
             if app.get("rec_session"):
                 raise web.HTTPBadRequest(text="already recording")
             picked = {k: data[k] for k in ("project", "path", "width",
-                                           "bitrate", "fps") if k in data}
+                                           "bitrate") if k in data}
             s = save_settings(picked)
             rec.start(s["project"], s)
             try:
@@ -658,7 +657,7 @@ async def action_handler(request: web.Request) -> web.Response:
             app["rec_session"] = {"settings": s, "dir": str(rec.dir),
                                   "bag": binfo["name"],
                                   "download": bool((s.get("path") or "").strip())}
-            fwd.send(json.dumps({"type": "cam_cfg", "fps": s["fps"],
+            fwd.send(json.dumps({"type": "cam_cfg",
                                  "w": s["width"],
                                  "bitrate": s["bitrate"]}).encode())
         await fwd.broadcast(json.dumps(
@@ -676,9 +675,9 @@ async def action_handler(request: web.Request) -> web.Response:
             request.app, reason="discard", discard=True))
 
     if action == "cam_cfg":
-        picked = {k: data[k] for k in ("width", "bitrate", "fps") if k in data}
+        picked = {k: data[k] for k in ("width", "bitrate") if k in data}
         s = save_settings(picked)
-        fwd.send(json.dumps({"type": "cam_cfg", "fps": s["fps"],
+        fwd.send(json.dumps({"type": "cam_cfg",
                              "w": s["width"], "bitrate": s["bitrate"]}).encode())
         return web.json_response({"ok": True})
 

@@ -158,12 +158,12 @@
           <label class="f">副本保存路径（PC，留空=只存机器人）<input id="set-path"></label>
           <label class="f">头部宽度<input id="set-width" type="number" min="160"></label>
           <label class="f">码率 kbps<input id="set-bitrate" type="number" min="100" max="8000"></label>
-          <label class="f">相机帧率<input id="set-fps" type="number" min="1" max="30"></label>
           <div class="hint" style="margin:8px 0 0">
             数采会录机器人官方 MCAP 包（关节/末端/夹爪/相机/深度/音频全话题），
             原始包在机器人 <code>/home/xr/bagfiles/bags_local</code>。
             上面的路径留空 = 不下载副本；填了才会把 tar 拉到 PC。
-            录制手动停止（没有帧数限制）。宽度/码率/帧率只影响头显预览，不影响官方包。
+            录制手动停止（没有帧数限制）。<b>帧率固定跟随相机原生（约 30fps），页面不能调</b>；
+            宽度/码率只影响头显/控制台的 H.264 预览，不影响官方包。
           </div>
           <div class="bar">
             <button id="btn-save" class="btn">保存</button>
@@ -179,9 +179,13 @@
             <span id="rec-state" class="hint"></span>
           </div>
           <table>
-            <thead><tr><th>名称</th><th>帧数</th><th>时长</th><th>大小</th><th></th></tr></thead>
+            <thead><tr><th>名称</th><th>控制指令数</th><th>时长</th><th>大小</th><th></th></tr></thead>
             <tbody id="rec-body"><tr><td colspan="5" class="empty">暂无</td></tr></tbody>
           </table>
+          <div class="hint" style="margin-top:8px">
+            「控制指令数」= PC 侧记录的操作指令条数（<code>commands.jsonl</code>），不是视频帧数。
+            官方 MCAP 包按各话题原生频率录制（相机约 15~30fps、关节更高），页面不能改。
+          </div>
         </div>
       </div>
     </section>
@@ -384,7 +388,7 @@ function renderPills() {
   $("p-link").textContent = (S.relayHz || 0) + " Hz";
   $("p-tcp").textContent = S.stats && S.stats.tcp_connected ? "在线" : "离线";
   $("p-servo").textContent = b.servo_hz ? b.servo_hz + " Hz" : "--";
-  $("p-rec").textContent = S.rec.on ? "录制中 " + S.rec.frames : "空闲";
+  $("p-rec").textContent = S.rec.on ? "录制中" : "空闲";
   $("p-clock").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
   $("btn-record").textContent = S.rec.on ? "停止数采" : "进入数采";
   $("btn-record").classList.toggle("off", S.rec.on);
@@ -425,10 +429,12 @@ function renderStatus() {
 }
 
 function renderRec() {
+  // 「帧数」不是视频帧: PC 侧记录的是操作指令条数, 而且只在停止时才汇总;
+  // 录制中只显示状态/目录, 避免把 0 或指令数误当成录制帧率。
   $("rec-state").textContent = S.rec.on
-    ? "录制中：" + S.rec.frames + " 帧" + (S.rec.dir ? " → " + S.rec.dir : "")
+    ? "录制中" + (S.rec.dir ? " → " + S.rec.dir : "")
     : "";
-  $("p-rec").textContent = S.rec.on ? "录制中 " + S.rec.frames : "空闲";
+  $("p-rec").textContent = S.rec.on ? "录制中" : "空闲";
   $("btn-record").textContent = S.rec.on ? "停止数采" : "进入数采";
   $("btn-record").classList.toggle("off", S.rec.on);
 }
@@ -440,7 +446,6 @@ function fillSettings() {
   $("set-path").value = s.path || "";
   $("set-width").value = s.width || 1280;
   $("set-bitrate").value = s.bitrate || 4000;
-  $("set-fps").value = s.fps || 30;
   if (s.head_mode) applyHeadMode(s.head_mode);
 }
 function readSettings() {
@@ -449,7 +454,6 @@ function readSettings() {
     path: $("set-path").value.trim(),
     width: +$("set-width").value || 1280,
     bitrate: +$("set-bitrate").value || 4000,
-    fps: +$("set-fps").value || 30,
   };
 }
 async function saveSettings() {

@@ -76,7 +76,7 @@
     </table>
     <h2>操作</h2>
     <table>
-      <tr><td><span class="kbd">握持</span></td><td>按住跟手，松开锁定（仅接管态有效）</td></tr>
+      <tr><td><span class="kbd">握持</span></td><td>按住跟手并重锚方向，松开锁定（仅接管态有效）</td></tr>
       <tr><td><span class="kbd">扳机</span></td><td>夹爪（锁定态才发指令）</td></tr>
       <tr><td><span class="kbd">左摇杆</span> / <span class="kbd">右摇杆 Y</span></td><td>底盘 / 升降台</td></tr>
       <tr><td><span class="kbd">头部</span></td><td>头显模式跟随头显；手柄模式按住 <span class="kbd">Y</span> + 右摇杆</td></tr>
@@ -181,6 +181,10 @@ const S = {
   prevHand: { left: null, right: null },
   lastFrameT: 0,
   warnJump: { left: 0, right: 0 },
+  // 手臂映射的动态朝向锚: 每次握持(离合)时用头显水平朝向重锚 (弧度, 0=参考系前向)。
+  // mapVec 里最终角度 = 静态 ?yaw + armYaw。
+  armYaw: 0,
+  viewerYaw: null,          // 最近一帧头显水平朝向 (弧度); 无 XR 会话时为 null
   // 外围子系统
   aux: {
     grip: { left: 0, right: 0 },     // 夹爪指令
@@ -204,6 +208,7 @@ const S = {
     gripOn: { left: false, right: false },  // 是否已"碰过"扳机
     lastChassisAt: 0,
     lastLiftAt: 0,
+    liftBlocked: false,              // 手柄头部模式按住 Y 时, 右摇杆归头部, 升降台锁住
   },
   // 模式与按键
   mode: "idle",            // idle | takeover | paused
@@ -281,8 +286,10 @@ function mapVec(v) {
   const x = MAP[0][0] * v[0] + MAP[0][1] * v[1] + MAP[0][2] * v[2];
   const y = MAP[1][0] * v[0] + MAP[1][1] * v[1] + MAP[1][2] * v[2];
   const z = MAP[2][0] * v[0] + MAP[2][1] * v[1] + MAP[2][2] * v[2];
-  if (!YAW) return [x, y, z];
-  const c = Math.cos(YAW), s = Math.sin(YAW);
+  // YAW = ?yaw 的固定补偿; S.armYaw = 握持时按头显朝向重锚的动态量。
+  const a = YAW + S.armYaw;
+  if (!a) return [x, y, z];
+  const c = Math.cos(a), s = Math.sin(a);
   return [x * c - y * s, x * s + y * c, z];
 }
 
@@ -518,14 +525,26 @@ function updateArm(side, poseObj, gp) {
   }
   if (!st.on) {
     st.on = true;
+    // 夹爪: 握持一接管就跟随当前扳机。原先要等扳机超过 GRIP_TOUCH 才发第一条,
+    // 表现是"握住了但夹爪不动, 要再按一下扳机才跟上"。
+    S.aux.gripOn[side] = true;
     st.p0 = { x: poseObj.position.x, y: poseObj.position.y, z: poseObj.position.z };
     st.q0 = qToArray(poseObj.orientation);
     S.smDp[side] = null;
     S.smDq[side] = null;
     S.prevHand[side] = null;
+    // 握持即重锚: 以当前头显水平朝向作为"机器人前方", 之后手的增量按这个帧映射。
+    // 只在另一只手也没握时锚: 两只手先后握不会互相改帧 —— 改帧会让另一只手已经
+    // 累积的 dp 在下一帧突然转向 (= 目标瞬移)。无 XR 会话/头显未跟踪时不锚。
+    const other = side === "left" ? "right" : "left";
+    let anchorNote = "";
+    if (S.session && S.viewerYaw !== null && !S.clutch[other].on) {
+      S.armYaw = S.viewerYaw;
+      anchorNote = `, 重锚 ${Math.round(S.armYaw * 180 / Math.PI)}°`;
+    }
     // 让桥接以【当前末端位姿】为基准; 本帧不发 delta
     wsSend({ type: "grab", side: side });
-    log(`${side} 抓取, 建立基准 (${st.p0.x.toFixed(3)}, ${st.p0.y.toFixed(3)}, ${st.p0.z.toFixed(3)})`);
+    log(`${side} 抓取, 建立基准 (${st.p0.x.toFixed(3)}, ${st.p0.y.toFixed(3)}, ${st.p0.z.toFixed(3)})${anchorNote}`);
     return;
   }
 
@@ -675,6 +694,11 @@ function updateAux(frame, dtf) {
   }
 
   // ---- 头部 ----
+  // 每帧都取头显水平朝向: 除了头部控制, 握持重锚也要用 (和 headMode 无关)
+  const vp = frame ? frame.getViewerPose(S.refSpace) : null;
+  if (vp) {
+    S.viewerYaw = Math.atan2(-vp.transform.matrix[8], vp.transform.matrix[10]);
+  }
   if (S.headMode === "stick") {
     // 手柄模式: 锁住头显; 按住 Y(左手下键) + 右摇杆控制
     const yHeld = heldKey("left", "b");
@@ -693,7 +717,6 @@ function updateAux(frame, dtf) {
     // HUD 显示相对基准的量: 复位/重新接管/切模式处为 0
     A.rel = [A.head[0] - A.headBase[0], A.head[1] - A.headBase[1]];
   } else {
-    const vp = frame.getViewerPose(S.refSpace);
     if (vp) {
       const m = vp.transform.matrix;
       const fx = -m[8], fy = -m[9], fz = -m[10];      // 前方 = -Z 列
@@ -757,14 +780,21 @@ function updateAux(frame, dtf) {
   }
 
   // ---- 升降台 (右摇杆 Y) ----
-  // 同样不和握持绑定
+  // 同样不和握持绑定。
+  // 但「手柄头部模式」里 Y + 右摇杆是控头部: 按住 Y 时右摇杆必须归头部,
+  // 不能再同时动升降台。松开 Y 后摇杆要先回中才解除, 免得松 Y 瞬间跳一下。
   if (!A.liftInit) {
     const act = S.bot && S.bot.aux_actual && S.bot.aux_actual.lift;
     if (typeof act === "number") { A.lift = act; A.liftInit = true; }
   }
   const ri = S.inputs.right;
   const rs = (ri && ri.tracked) ? ri.stick : [0, 0];
-  if (A.liftInit && Math.abs(rs[1]) > 0.25) {
+  if (S.headMode === "stick" && heldKey("left", "b")) {
+    A.liftBlocked = true;                      // Y 被头部占用
+  } else if (A.liftBlocked && Math.abs(rs[1]) < 0.15) {
+    A.liftBlocked = false;                     // 摇杆回中后解除
+  }
+  if (A.liftInit && !A.liftBlocked && Math.abs(rs[1]) > 0.25) {
     A.lift = Math.max(0, Math.min(CFG.LIFT_MAX, A.lift + rs[1] * CFG.LIFT_RATE * dtf));
     const now = performance.now();
     if (now - A.lastLiftAt > 80) {             // 12Hz
@@ -1963,6 +1993,7 @@ async function enterVR() {
       releaseAll();
       setMode("idle");
       S.session = null; S.refSpace = null; S.gl = null; S.layer = null;
+      S.viewerYaw = null;              // 没有头显了, 别拿旧朝向去重锚
       S.xrStep = "ended"; S.frameCount = 0;
       S.hudMat = null;
       $("enter").disabled = false; $("exit").disabled = true;
@@ -1989,7 +2020,7 @@ $("flat").addEventListener("click", () => {
   S.flat = !S.flat;
   $("flat").textContent = S.flat ? "停止桌面预览" : "桌面预览";
   log(S.flat ? "桌面预览开始" : "桌面预览结束");
-  if (S.flat) flatLoop(); else releaseAll();
+  if (S.flat) { S.armYaw = 0; flatLoop(); } else releaseAll();
 });
 if (!window.isSecureContext) {
   $("banner").style.display = "block";
@@ -2042,6 +2073,8 @@ setInterval(() => {
     cmdL: dpLen("left"),
     // 手部位移增量 (机器人系, mm) —— 用来核对坐标系映射
     cmdVec: S.dpOut.left ? S.dpOut.left.map((v) => +(v * 1000).toFixed(1)) : null,
+    // 当前手臂映射的重锚角 (度): 握持时按头显朝向更新, 0 = 参考系前向
+    anchor: Math.round(S.armYaw * 180 / Math.PI),
   });
 }, 1000);
 

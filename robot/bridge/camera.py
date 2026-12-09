@@ -61,8 +61,7 @@ class CameraMixin:
         n = 0
         t0 = time.time()
         stream = None
-        period = 1.0 / max(config.CAM_FPS, 1)
-        last = 0.0
+        last_push = 0.0
         use_stream = True
 
         while self.running:
@@ -116,11 +115,17 @@ class CameraMixin:
                     time.sleep(0.2)
 
             if raw:
-                # 流本身就是 30fps, 不要再按时间戳丢帧:
-                # next() 间隔恰好 ≈ 1/30, 抖动一下就会误判成"没到点"而掉帧。
-                if enc is not None:
-                    enc.push(raw)
-                    n += 1
+                # 预览帧率: CAM_FPS>=29 时完全不限速 (30fps 是相机原生, 按时间戳
+                # 丢帧会被抖动误判); 只有用户主动把预览帧率调低时才按墙钟间隔
+                # 丢帧。只影响预览流, 不影响官方 MCAP 录包 (录包走话题原生频率)。
+                target = max(config.CAM_FPS, 1)
+                gate = 0.0 if target >= 29 else 0.90 / target
+                now_t = time.time()
+                if gate <= 0.0 or now_t - last_push >= gate:
+                    if enc is not None:
+                        enc.push(raw)
+                        n += 1
+                        last_push = now_t
 
             el = time.time() - t0
             if el >= 5.0:

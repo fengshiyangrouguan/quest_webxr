@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 certs/
 *.log
+.venv/
 # 数采数据 / 控制台配置（运行时生成）
 recordings/
 console_settings.json

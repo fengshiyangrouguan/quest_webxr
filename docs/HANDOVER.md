@@ -164,7 +164,7 @@ pkill -f '^python3 -u -m robot\.bridge\.main'
 | 长按 A+B | 发 `to_safe`，**保持接管态**（不碰头部）；**离合按住时忽略**，先松开握持 |
 | 长按 A / 长按 B | 录制开关 / 丢弃本轮录制 |
 | 握持 | deadman：按住才跟手（仅 takeover 态） |
-| 扳机 | 夹爪，只在锁定态发指令 |
+| 扳机 | 夹爪，按住握持（离合、跟手）时生效；握住握持的瞬间就跟随当前扳机，不用先动扳机 |
 | 左摇杆 / 右摇杆 Y | 底盘 / 升降台 |
 | 头部 | 头显模式跟随头显；手柄模式按住 **Y** + 右摇杆 |
 
@@ -299,7 +299,8 @@ relay 原样转发 + 缓存 init 段
 - 列表/删除：`GET/DELETE /api/recordings`；删除会同时删机器人 `bags_local` 里的 tar/json。
 - 头显长按 A / 长按 B = 开始/停止、丢弃本轮（`record_discard`）。
 - 设置映射：`project`→bag 名；`path`→PC 副本目录（留空=不下载）；
-  `width/bitrate/fps` 只作用于头显预览的 H.264，不影响官方包（官方包录原生话题）。
+  `width/bitrate` 只作用于头显预览的 H.264，不影响官方包（官方包录原生话题）。
+  帧率固定跟随相机原生（约 30fps），页面不提供设置——`RecorderAct` 没有帧率字段。
 - 工具：`tools/bag_act.py`（start/stop/inventory）、`tools/dc_probe.py`（只读探测五路 VR 流）。
 
 **官方 WebUI 的数采设置**

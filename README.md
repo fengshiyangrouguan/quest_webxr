@@ -29,14 +29,29 @@
 * **Python**：3.10 及以上
 * **浏览器**：Meta Quest 自带浏览器（头显端）；Chrome / Edge（PC 控制台）
 
-在项目根目录安装依赖：
+### 虚拟环境
 
-```bash
-pip install -r requirements.txt
+**方式 A：新建专用 conda 环境**
 
+```powershell
+conda create -n quest_webxr python=3.10 -y
+conda run -n quest_webxr python -m pip install -r requirements.txt
+conda run -n quest_webxr python relay\serve.py --port 8080 --tcp-target 192.168.127.10:9200
 ```
 
-> 依赖包含 `aiohttp`（HTTPS/WebSocket 服务）、`cryptography`（自动签发本地 TLS 证书）及 `paramiko`（远程文件传输与数采包拉取）。
+> 本机没执行过 `conda init powershell`，普通窗口里 `conda activate` 不可用；
+> 用 `conda run -n quest_webxr ...`，或直接调完整路径
+> `D:\software\anaconda3\envs\quest_webxr\python.exe relay\serve.py ...`。
+> 想用 `conda activate quest_webxr`，先执行一次 `conda init powershell` 并重开终端。
+
+**方式 B：标准 venv（不依赖 conda）**
+
+```powershell
+python -m venv .venv
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
 
 ### 2. 网络配置
 
@@ -144,7 +159,7 @@ python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip <PC
 | 按键 / 输入 | 所属手 | 功能说明 |
 | --- | --- | --- |
 | **握持（Grip）** | 左 / 右 | **使能离合**：按住解锁（机械臂跟随手部运动），松开锁定（原地保持）；仅在「接管」态生效 |
-| **扳机（Trigger）** | 左 / 右 | **夹爪控制**（`0 ~ 1.5`）：仅在松开握持（锁定态）时下发，重新锁定后需再次扣动才接管；默认松开为张开 |
+| **扳机（Trigger）** | 左 / 右 | **夹爪控制**（`0 ~ 1.5`）：按住握持（离合、跟手）时生效；**握住握持的瞬间就跟随当前扳机位置**，不用先动扳机；松开握持后夹爪保持；默认松开扳机为张开 |
 | **左摇杆** | 左手 | **底盘移动**：前后推控制线速度，左右推控制转向角速度（随时可用，死区 `0.25`） |
 | **右摇杆 Y 轴** | 右手 | **升降台**：上推上升、下推下降（`0.12 m/s`，随时可用） |
 | **头显转动 / 左手 Y + 右摇杆** | — | **头部云台**：默认跟随头显姿态；在 PC 控制台切为「手柄模式」后，按住左手 `Y` 键配合右摇杆调节 |
@@ -159,6 +174,12 @@ python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip <PC
 
 * `?raw=1`：在 HUD 上叠加显示手柄原始按钮与摇杆数值，用于排查键位映射。
 * `?yaw=<角度>`：绕竖直轴旋转操作坐标系（适用于操作员站位与机器人朝向不一致的场景）。
+
+> **方向重锚（握持即校准）**：每次按下握持（离合）时，页面会用你**当时的头显左右朝向**
+> 重新定义“机械臂前方”，所以背身进入 VR、转身面向工作方向后再握住握持，增量方向会自动校正。
+> 中途转身的话，松开握持再握一次即可重锚；两只手先后握时以第一只手的时刻为准
+> （避免另一只手已累积的位移被突然转向）。`?yaw=<角度>` 仍作为固定微调叠加。
+> PC 端 diag 日志里有 `anchor`（度），可核对当前锚定角。
 
 ### 2. PC 控制台键盘控制
 
@@ -183,6 +204,8 @@ python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip <PC
 
 
 * **停止录制注意事项**：触发停止或丢弃录制后，中继服务会等待机器人端将 `.tar` 文件完整落盘（最长等待 `60 s`），若配置了 PC 副本还会自动通过 SFTP 拉取文件。在此期间 HUD 上的 `REC` 标识不会立即消失，**请勿强行关闭中继终端或断开网络**，以免数据包损坏。
+
+* **关于「帧数」与帧率**：已录制列表里的「控制指令数」是 PC 侧记录的操作指令条数（`commands.jsonl`），**不是视频帧数**；官方 MCAP 包的帧率由机器人各话题的原生频率决定（相机约 15~30fps、关节更高），**页面不能改录制帧率**。控制台数采参数里只有「宽度 / 码率」两项，它们只影响头显/控制台的 H.264 预览；帧率固定跟随相机原生（约 30fps），页面不提供设置。
 
 ---
 
