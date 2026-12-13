@@ -155,13 +155,21 @@
         <div class="card">
           <h3>数采参数</h3>
           <label class="f">项目名<input id="set-project"></label>
-          <label class="f">副本保存路径（PC，留空=只存机器人）<input id="set-path"></label>
+          <label class="f">副本保存路径（PC，留空=只存机器人）
+            <div style="display:flex; gap:6px; align-items:center; margin-top:4px">
+              <input id="set-path" readonly placeholder="点「选择…」在弹出的窗口里选文件夹"
+                     style="flex:1; width:auto; margin:0">
+              <button id="btn-pick" class="btn" type="button">选择…</button>
+              <button id="btn-clear-path" class="btn" type="button">清除</button>
+            </div>
+          </label>
           <label class="f">头部宽度<input id="set-width" type="number" min="160"></label>
           <label class="f">码率 kbps<input id="set-bitrate" type="number" min="100" max="8000"></label>
           <div class="hint" style="margin:8px 0 0">
             数采会录机器人官方 MCAP 包（关节/末端/夹爪/相机/深度/音频全话题），
             原始包在机器人 <code>/home/xr/bagfiles/bags_local</code>。
             上面的路径留空 = 不下载副本；填了才会把 tar 拉到 PC。
+            路径用「选择…」在弹出的文件夹窗口里选（自动填入，避免手写错）。
             录制手动停止（没有帧数限制）。<b>帧率固定跟随相机原生（约 30fps），页面不能调</b>；
             宽度/码率只影响头显/控制台的 H.264 预览，不影响官方包。
           </div>
@@ -200,7 +208,7 @@ const S = {
   ws: null, wsOk: false,
   bot: null, stats: null, relayHz: 0,
   settings: {}, headMode: "headset",
-  rec: { on: false, frames: 0, dir: null },
+  rec: { on: false, frames: 0, dir: null, saving: false },
   cams: { left: { n: 0, t: 0, fps: 0 }, head: { n: 0, t: 0, fps: 0 }, right: { n: 0, t: 0, fps: 0 } },
   part: "chassis", armSide: "left",
   keys: new Set(),
@@ -245,7 +253,7 @@ function connect() {
     fetch("/api/settings").then((r) => r.json()).then((s) => { S.settings = s; fillSettings(); });
     fetch("/api/state").then((r) => r.json()).then((d) => {
       S.stats = d.stats; renderPills();
-      if (d.recording) { S.rec = d.recording; renderRec(); }
+      if (d.recording) { S.rec = Object.assign({ saving: false }, d.recording); renderRec(); }
     });
   };
   ws.onclose = () => {
@@ -263,9 +271,10 @@ function connect() {
     else if (m.type === "release_all") { releaseArm(); flash("急停/回位：已释放控制"); }
     else if (m.type === "rec_state") {
       if (m.on) {
-        S.rec = { on: true, frames: m.frames || 0, dir: m.dir || null };
+        S.rec = { on: true, frames: m.frames || 0, dir: m.dir || null, saving: false };
       } else {
         S.rec.on = false;
+        S.rec.saving = !!m.saving;
         if (m.dir) S.rec.dir = m.dir;
         if (m.frames) S.rec.frames = m.frames;
       }
@@ -388,10 +397,12 @@ function renderPills() {
   $("p-link").textContent = (S.relayHz || 0) + " Hz";
   $("p-tcp").textContent = S.stats && S.stats.tcp_connected ? "在线" : "离线";
   $("p-servo").textContent = b.servo_hz ? b.servo_hz + " Hz" : "--";
-  $("p-rec").textContent = S.rec.on ? "录制中" : "空闲";
+  $("p-rec").textContent = S.rec.saving ? "保存中" : (S.rec.on ? "录制中" : "空闲");
   $("p-clock").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  $("btn-record").textContent = S.rec.on ? "停止数采" : "进入数采";
-  $("btn-record").classList.toggle("off", S.rec.on);
+  $("btn-record").textContent = S.rec.saving ? "保存中…"
+    : (S.rec.on ? "停止数采" : "进入数采");
+  $("btn-record").disabled = !!S.rec.saving;
+  $("btn-record").classList.toggle("off", S.rec.on || S.rec.saving);
 }
 
 function renderStatus() {
@@ -431,12 +442,15 @@ function renderStatus() {
 function renderRec() {
   // 「帧数」不是视频帧: PC 侧记录的是操作指令条数, 而且只在停止时才汇总;
   // 录制中只显示状态/目录, 避免把 0 或指令数误当成录制帧率。
-  $("rec-state").textContent = S.rec.on
-    ? "录制中" + (S.rec.dir ? " → " + S.rec.dir : "")
-    : "";
-  $("p-rec").textContent = S.rec.on ? "录制中" : "空闲";
-  $("btn-record").textContent = S.rec.on ? "停止数采" : "进入数采";
-  $("btn-record").classList.toggle("off", S.rec.on);
+  const dirTxt = S.rec.dir ? " → " + S.rec.dir : "";
+  $("rec-state").textContent = S.rec.saving
+    ? ("正在保存" + dirTxt)
+    : (S.rec.on ? ("录制中" + dirTxt) : "");
+  $("p-rec").textContent = S.rec.saving ? "保存中" : (S.rec.on ? "录制中" : "空闲");
+  $("btn-record").textContent = S.rec.saving ? "保存中…"
+    : (S.rec.on ? "停止数采" : "进入数采");
+  $("btn-record").disabled = !!S.rec.saving;
+  $("btn-record").classList.toggle("off", S.rec.on || S.rec.saving);
 }
 
 // ---------------------------------------------------------------- 设置
@@ -633,21 +647,26 @@ function bindButtons() {
   $("btn-safe").onclick = $("btn-safe2").onclick = () => post({ action: "to_safe" });
   $("btn-estop").onclick = $("btn-estop2").onclick = () => post({ action: "estop" });
   $("btn-record").onclick = async () => {
+    if (S.rec.saving) return;
     if (S.rec.on) {
+      S.rec.on = false; S.rec.saving = true; renderRec();
       const r = await post({ action: "record_stop" });
+      S.rec.saving = false;
       if (r && r.ok) {
-        S.rec.on = false; S.rec.frames = r.frames || S.rec.frames; renderRec();
+        S.rec.frames = r.frames || S.rec.frames;
+        renderRec();
         const b = r.bag || {};
         flash(b.bag_download
           ? ("已停止并下载：" + b.bag_download)
           : ("已停止，包在机器人：" + (b.robot_bag || "")));
       } else {
+        renderRec();
         flash("停止数采失败");
       }
     } else {
       const r = await post(Object.assign({ action: "record_start" }, readSettings()));
       if (r && r.ok) {
-        S.rec = { on: true, frames: 0, dir: r.dir || null }; renderRec();
+        S.rec = { on: true, frames: 0, dir: r.dir || null, saving: false }; renderRec();
         flash("数采开始：" + (r.bag || ""));
       } else {
         flash("数采启动失败：机器人 recorder 不可用？");
@@ -657,6 +676,27 @@ function bindButtons() {
   $("btn-save").onclick = saveSettings;
   $("btn-camapply").onclick = () => post(Object.assign({ action: "cam_cfg" }, readSettings()));
   $("btn-refresh").onclick = loadRecordings;
+
+  // 副本保存路径: 弹系统文件夹选择框, 自动填入 (不让人手写路径)
+  $("btn-pick").onclick = async () => {
+    $("btn-pick").disabled = true;
+    flash("请在弹出的窗口里选择文件夹…");
+    try {
+      const r = await post({ action: "pick_folder" });
+      if (r && r.ok && r.path) {
+        $("set-path").value = r.path;
+        flash("已选择：" + r.path);
+      } else {
+        flash("未选择文件夹（需 relay 运行在 PC 本机桌面，并从本机打开控制台）");
+      }
+    } finally {
+      $("btn-pick").disabled = false;
+    }
+  };
+  $("btn-clear-path").onclick = () => {
+    $("set-path").value = "";
+    flash("已清空副本路径：只存机器人");
+  };
 
   document.querySelectorAll('input[name="headmode"]').forEach((r) => {
     r.onchange = () => post({ action: "head_mode", mode: r.value }).then(() => applyHeadMode(r.value));

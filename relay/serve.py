@@ -30,7 +30,9 @@ import json
 import os
 import shutil
 import ssl
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -566,6 +568,13 @@ async def _stop_recording(app: web.Application, reason: str = "",
             return {"ok": False, "reason": "not recording"}
         rec: Recorder = app["recorder"]
         bag: OfficialBag = app["bag"]
+        # 先广播"正在保存"：页面 HUD / 控制台立刻切换状态，但请求要等真正落盘/下载完成
+        try:
+            await app["forwarder"].broadcast(json.dumps(
+                {"type": "rec_state", "on": False, "saving": True,
+                 "dir": sess["dir"], "reason": reason}))
+        except Exception:
+            pass
         info = await asyncio.to_thread(bag.stop)
         dl: dict = {}
         ready: dict = {}
@@ -606,7 +615,8 @@ async def _stop_recording(app: web.Application, reason: str = "",
             out["discarded"] = True
         try:
             await app["forwarder"].broadcast(json.dumps(
-                {"type": "rec_state", "on": False, "frames": out.get("frames", 0),
+                {"type": "rec_state", "on": False, "saving": False,
+                 "frames": out.get("frames", 0),
                  "dir": sess["dir"], "reason": reason}))
         except Exception:
             pass
@@ -639,6 +649,13 @@ async def action_handler(request: web.Request) -> web.Response:
         await fwd.broadcast(json.dumps({"type": "head_mode", "mode": mode}))
         return web.json_response({"ok": True, "head_mode": mode})
 
+    if action == "pick_folder":
+        # 目录选择框只能在 relay 所在 PC 上弹; 头显/局域网其他设备拒绝
+        if not _is_local_request(request.remote or ""):
+            raise web.HTTPForbidden(text="选择文件夹只允许在 relay 所在电脑上操作")
+        path = await asyncio.to_thread(pick_folder)
+        return web.json_response({"ok": bool(path), "path": path})
+
     if action == "record_start":
         app = request.app
         async with app["rec_lock"]:
@@ -661,7 +678,7 @@ async def action_handler(request: web.Request) -> web.Response:
                                  "w": s["width"],
                                  "bitrate": s["bitrate"]}).encode())
         await fwd.broadcast(json.dumps(
-            {"type": "rec_state", "on": True, "frames": 0,
+            {"type": "rec_state", "on": True, "frames": 0, "saving": False,
              "dir": str(rec.dir), "bag": binfo["name"]}))
         return web.json_response({"ok": True, "dir": str(rec.dir),
                                   "bag": binfo["name"], "recording": True,
@@ -743,6 +760,86 @@ def local_ip() -> str:
         return "127.0.0.1"
     finally:
         s.close()
+
+
+# ---------------------------------------------------------------- 选择文件夹
+
+def _pick_folder_tk(out_path: str) -> None:
+    """子进程里弹 tkinter 的原生目录选择框, 结果写到 out_path (取消=空)。"""
+    script = (
+        "import sys, tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "r = tk.Tk()\n"
+        "r.withdraw()\n"
+        "r.attributes('-topmost', True)\n"
+        "p = filedialog.askdirectory(parent=r, title='选择副本保存文件夹', mustexist=True)\n"
+        "open(sys.argv[1], 'w', encoding='utf-8').write(p or '')\n"
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    subprocess.run([sys.executable, "-c", script, out_path],
+                   timeout=300, creationflags=flags,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _pick_folder_ps(out_path: str) -> None:
+    """Windows 兜底: PowerShell 的 FolderBrowserDialog。"""
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms\n"
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog\n"
+        "$d.Description = '选择副本保存文件夹'\n"
+        "$d.ShowNewFolderButton = $true\n"
+        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n"
+        "  [System.IO.File]::WriteAllText($env:QUEST_PICK_OUT, $d.SelectedPath)\n"
+        "}\n"
+    )
+    env = dict(os.environ, QUEST_PICK_OUT=out_path)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", script],
+                   timeout=300, env=env, creationflags=flags,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def pick_folder() -> str:
+    """同步: 弹目录选择框, 返回绝对路径 (取消/失败返回 "")。在 to_thread 里调用。"""
+    fd, tmp = tempfile.mkstemp(prefix="quest_pick_", suffix=".txt")
+    os.close(fd)
+    try:
+        try:
+            _pick_folder_tk(tmp)
+        except Exception as exc:
+            print("[pick] tkinter 失败: %s" % exc, flush=True)
+        path = Path(tmp).read_text(encoding="utf-8-sig").strip()
+        if not path and os.name == "nt":
+            try:
+                _pick_folder_ps(tmp)
+            except Exception as exc:
+                print("[pick] powershell 失败: %s" % exc, flush=True)
+            path = Path(tmp).read_text(encoding="utf-8-sig").strip()
+        return path
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _is_local_request(remote: str) -> bool:
+    """目录选择框只能在 relay 所在 PC 上弹出, 拒绝头显/局域网其他设备。"""
+    remote = (remote or "").strip()
+    if remote.startswith("::ffff:"):
+        remote = remote[7:]
+    if not remote:
+        return False
+    if remote.startswith("127.") or remote in ("::1", "localhost"):
+        return True
+    try:
+        import socket
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            if info[4][0] == remote:
+                return True
+    except OSError:
+        pass
+    return remote == local_ip()
 
 
 def _gen_cert_python(cert: Path, key: Path, ip: str) -> bool:

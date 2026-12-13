@@ -213,7 +213,7 @@ const S = {
   // 模式与按键
   mode: "idle",            // idle | takeover | paused
   headMode: "headset",     // headset | stick（由 PC 控制台切换）
-  rec: { on: false, t0: 0, frames: [], dir: null, flash: "", flashAt: 0 },
+  rec: { on: false, saving: false, t0: 0, frames: [], dir: null, flash: "", flashAt: 0 },
   btn: { xDown: false, xT: 0, xLong: false,
          aDown: false, aT: 0, aLong: false,
          bDown: false, bT: 0, bLong: false,
@@ -356,16 +356,19 @@ function connectWs() {
       log("收到 " + (m.reason || "回位") + ": 已释放控制");
     }
     else if (m.type === "rec_state") {
-      // 控制台/另一端开始或停止数采时同步 HUD 的 REC 状态
+      // 控制台/另一端开始或停止数采时同步 HUD 的 REC 状态。
+      // saving=true 表示"停止已触发, 正在等 tar 落盘/下载", 期间 HUD 显示"正在保存中"。
       S.rec.on = !!m.on;
+      S.rec.saving = !!m.saving;
       if (m.dir) S.rec.dir = m.dir;
       if (m.on) {
         S.rec.t0 = performance.now();
         if (!Array.isArray(S.rec.frames)) S.rec.frames = [];
       }
       S.hudDirty = true;
-      log(m.on ? ("数采开始 " + (m.dir || ""))
-               : ("数采结束 " + (m.frames || 0) + " 帧"));
+      log(m.saving ? ("数采保存中 " + (m.dir || ""))
+                   : (m.on ? ("数采开始 " + (m.dir || ""))
+                           : ("数采结束 " + (m.frames || 0) + " 条指令")));
     }
   };
 }
@@ -1004,7 +1007,20 @@ function toSafeKeepTakeover() {
 // 本地仍缓存发出的控制指令, 供 window.saveRecording() 导出浏览器 JSON。
 async function toggleRecord() {
   const R = S.rec;
+  if (R.saving) {
+    R.flash = "正在保存，请稍候";
+    R.flashAt = performance.now();
+    S.hudDirty = true;
+    return;
+  }
   const starting = !R.on;
+  if (!starting) {
+    // 停止立刻切到"正在保存中": REC 计数停住, HUD 保持这个状态,
+    // 等 relay 把 tar 落盘(及下载)完成、返回/广播 saving=false 才消失。
+    R.on = false;
+    R.saving = true;
+    S.hudDirty = true;
+  }
   try {
     const r = await fetch("/api/action", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -1020,12 +1036,13 @@ async function toggleRecord() {
         R.flash = "数采启动失败";
       }
     } else {
-      R.on = false;
+      R.saving = false;
       if (j.dir) R.dir = j.dir;
-      R.flash = "REC 结束 " + (j.frames || 0) + " 帧";
+      R.flash = "";                  // 真正结束后 HUD 不再显示任何录制标识
       log("数采结束 -> " + (j.dir || ""));
     }
   } catch (e) {
+    R.saving = false;
     R.flash = "数采请求失败";
   }
   R.flashAt = performance.now();
@@ -1034,17 +1051,29 @@ async function toggleRecord() {
 
 async function discardRecording() {
   const R = S.rec;
+  if (R.saving) {
+    R.flash = "正在保存，请稍候";
+    R.flashAt = performance.now();
+    S.hudDirty = true;
+    return;
+  }
   R.on = false;
+  R.saving = true;
   R.frames = [];
-  R.flash = "已丢弃本轮录制";
-  R.flashAt = performance.now();
   S.hudDirty = true;
   try {
     await fetch("/api/action", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "record_discard" }),
     });
-  } catch (e) { /* 离线时忽略 */ }
+    R.flash = "已丢弃本轮录制";
+  } catch (e) {
+    R.flash = "丢弃请求失败";
+  } finally {
+    R.saving = false;
+  }
+  R.flashAt = performance.now();
+  S.hudDirty = true;
   log("已丢弃本轮录制");
 }
 
@@ -1560,9 +1589,10 @@ function drawHudTexture(gl) {
     g.fillText(f[2], x, rowY + 18);
   });
 
-  // 右下角: 只有录制中才显示 ●REC（结束/丢弃后短暂显示提示）
+  // 右下角: 录制中显示 ●REC; 停止后先显示"正在保存中", 真正结束才消失
   let recTxt = "";
-  if (S.rec.on) recTxt = "\u25cf REC " + S.rec.frames.length;
+  if (S.rec.saving) recTxt = "\u25cf 正在保存中";
+  else if (S.rec.on) recTxt = "\u25cf REC " + S.rec.frames.length;
   else if (S.rec.flash) recTxt = S.rec.flash;
   if (recTxt) {
     g.textAlign = "right";

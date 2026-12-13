@@ -292,13 +292,16 @@ relay 原样转发 + 缓存 init 段
   1. 起官方 `/bag_recorder/recorder_act`（bag 名 `<project>_<时间戳>`）；
   2. 同时写 PC 侧 `commands.jsonl`（页面下发的控制指令，~80Hz，用于精确对齐）；
   3. 录制**手动停止**，没有帧数/时长限制。
-- 停止：先 STOP_RECORD。`备份路径` 填了才通过 SFTP 把 tar/json 拉到 PC：
+- 停止：先 STOP_RECORD，**同时广播 `rec_state saving:true`**（头显 HUD 显示「正在保存中」、
+  控制台显示「正在保存」，保持到真正完成）；`备份路径`（控制台「选择…」弹窗，`pick_folder`）
+  填了才通过 SFTP 把 tar/json 拉到 PC：
   `recordings/<project>/<timestamp>/episode.tar` + `episode.json` + `commands.jsonl` + `meta.json`；
   留空则只保留机器人 `bags_local`，PC 只留一个小的 `meta.json`/`commands.jsonl` 目录用于列表。
-  下载前会等 tar 大小达到 json 里的 `file_size` 且稳定，避免半包。
+  下载前会等 tar 大小达到 json 里的 `file_size` 且稳定，避免半包；完成后广播 `saving:false`。
 - 列表/删除：`GET/DELETE /api/recordings`；删除会同时删机器人 `bags_local` 里的 tar/json。
 - 头显长按 A / 长按 B = 开始/停止、丢弃本轮（`record_discard`）。
-- 设置映射：`project`→bag 名；`path`→PC 副本目录（留空=不下载）；
+- 设置映射：`project`→bag 名；`path`→PC 副本目录（留空=不下载；控制台「选择…」弹窗选，
+  relay 用 `/api/action pick_folder` 在本机弹目录框，仅允许本机请求）；
   `width/bitrate` 只作用于头显预览的 H.264，不影响官方包（官方包录原生话题）。
   帧率固定跟随相机原生（约 30fps），页面不提供设置——`RecorderAct` 没有帧率字段。
 - 工具：`tools/bag_act.py`（start/stop/inventory）、`tools/dc_probe.py`（只读探测五路 VR 流）。
