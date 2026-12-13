@@ -124,6 +124,17 @@
       </div>
       <div id="headmode-note" class="hint"></div>
 
+      <div class="bar">
+        <span class="mode">语音提醒：</span>
+        <label><input type="checkbox" id="voice-on" checked> 开启</label>
+        <label style="display:flex;align-items:center;gap:6px">音量
+          <input type="range" id="voice-vol" min="0" max="100" step="5" style="width:150px">
+          <b id="voice-vol-txt">80%</b>
+        </label>
+        <button id="btn-voice-test" class="btn">试听</button>
+        <span id="voice-note" class="hint" style="margin:0"></span>
+      </div>
+
       <div class="cams">
         <div class="cam"><span>左相机</span><video id="cam-left" muted autoplay playsinline></video><div class="fps" id="fps-left">--</div></div>
         <div class="cam"><span>头部相机</span><video id="cam-head" muted autoplay playsinline></video><div class="fps" id="fps-head">--</div></div>
@@ -219,6 +230,7 @@ const S = {
 };
 
 // ---------------------------------------------------------------- 工具
+let voiceTestAudio = null;
 function post(body) {
   return fetch("/api/action", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -268,6 +280,9 @@ function connect() {
     else if (m.type === "relay") { S.relayHz = m.hz; S.stats = m; renderPills(); }
     else if (m.type === "h264") { onH264(m.cam, m.data); }
     else if (m.type === "head_mode") { applyHeadMode(m.mode); }
+    else if (m.type === "voice_cfg") {
+      fillVoice({ voice_on: m.on, voice_volume: m.volume });
+    }
     else if (m.type === "release_all") { releaseArm(); flash("急停/回位：已释放控制"); }
     else if (m.type === "rec_state") {
       if (m.on) {
@@ -460,7 +475,28 @@ function fillSettings() {
   $("set-path").value = s.path || "";
   $("set-width").value = s.width || 1280;
   $("set-bitrate").value = s.bitrate || 4000;
+  fillVoice(s);
   if (s.head_mode) applyHeadMode(s.head_mode);
+}
+function fillVoice(s) {
+  const on = (s && s.voice_on !== undefined) ? !!s.voice_on : true;
+  let vol = (s && s.voice_volume !== undefined) ? Number(s.voice_volume) : 0.8;
+  if (!isFinite(vol)) vol = 0.8;
+  vol = Math.max(0, Math.min(1, vol));
+  $("voice-on").checked = on;
+  $("voice-vol").value = Math.round(vol * 100);
+  $("voice-vol-txt").textContent = Math.round(vol * 100) + "%";
+}
+async function applyVoiceCfg() {
+  const on = $("voice-on").checked;
+  const volume = (+$("voice-vol").value) / 100;
+  const r = await post({ action: "voice_cfg", on, volume });
+  if (r && r.ok) {
+    $("voice-note").textContent =
+      "已保存：" + (on ? "开" : "关") + " / " + Math.round(volume * 100) + "%";
+  } else {
+    $("voice-note").textContent = "保存失败";
+  }
 }
 function readSettings() {
   return {
@@ -696,6 +732,27 @@ function bindButtons() {
   $("btn-clear-path").onclick = () => {
     $("set-path").value = "";
     flash("已清空副本路径：只存机器人");
+  };
+
+  // 语音提醒: 开关 / 音量 / 试听
+  $("voice-on").onchange = applyVoiceCfg;
+  $("voice-vol").oninput = () => {
+    $("voice-vol-txt").textContent = $("voice-vol").value + "%";
+  };
+  $("voice-vol").onchange = applyVoiceCfg;
+  $("btn-voice-test").onclick = () => {
+    const v = (+$("voice-vol").value) / 100;
+    try {
+      if (voiceTestAudio) voiceTestAudio.pause();
+      voiceTestAudio = new Audio("/voice/" +
+        encodeURIComponent("机械臂激活.raw.wav"));
+      voiceTestAudio.volume = v;
+      voiceTestAudio.play()
+        .then(() => { $("voice-note").textContent = "试听中…"; })
+        .catch(() => { $("voice-note").textContent = "试听失败：浏览器拦截了播放"; });
+    } catch (e) {
+      $("voice-note").textContent = "试听失败";
+    }
   };
 
   document.querySelectorAll('input[name="headmode"]').forEach((r) => {

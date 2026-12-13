@@ -293,6 +293,82 @@ function mapVec(v) {
   return [x * c - y * s, x * s + y * c, z];
 }
 
+// ================================================================ 语音提醒 (Web Audio)
+// 文件在 relay 的 /voice/ (ROOT/voice_zh_final), 由控制台页面 1 统一开关/音量。
+const VOICE_FILES = {
+  activate:   "机械臂激活.raw.wav",
+  deactivate: "机械臂解除激活.raw.wav",
+  recStart:   "录制已开始.raw.wav",
+  recSaving:  "录制保存中，请保持静止.raw.wav",
+  recEnd:     "录制已结束.raw.wav",
+  recDiscard: "本轮录制已丢弃.raw.wav",
+};
+const Voice = {
+  on: true, volume: 0.8, ctx: null, master: null,
+  buffers: {}, loading: {}, last: {},
+  ensure() {
+    if (this.ctx) return this.ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try { this.ctx = new AC(); } catch (e) { return null; }
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.on ? this.volume : 0;
+    this.master.connect(this.ctx.destination);
+    for (const k of Object.keys(VOICE_FILES)) this.load(k);   // 预加载
+    return this.ctx;
+  },
+  unlock() {
+    const c = this.ensure();
+    if (c && c.state === "suspended") c.resume().catch(() => {});
+  },
+  load(name) {
+    if (this.buffers[name] || this.loading[name]) return;
+    const file = VOICE_FILES[name];
+    if (!file) return;
+    this.loading[name] = fetch("/voice/" + encodeURIComponent(file))
+      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+      .then((buf) => {
+        const c = this.ensure();
+        if (!c) throw new Error("no AudioContext");
+        return new Promise((ok, bad) => c.decodeAudioData(buf, ok, bad));
+      })
+      .then((audio) => { this.buffers[name] = audio; })
+      .catch((e) => { console.warn("voice", name, e && e.message); })
+      .finally(() => { delete this.loading[name]; });
+  },
+  setCfg(on, volume) {
+    this.on = !!on;
+    const v = Number(volume);
+    if (isFinite(v)) this.volume = Math.max(0, Math.min(1, v));
+    if (this.master) this.master.gain.value = this.on ? this.volume : 0;
+  },
+  play(name, gap) {
+    if (!this.on || this.volume <= 0.001) return;
+    const now = performance.now();
+    if (gap && now - (this.last[name] || 0) < gap) return;
+    this.last[name] = now;
+    const c = this.ensure();
+    if (!c) return;
+    if (c.state === "suspended") c.resume().catch(() => {});
+    const start = (buf) => {
+      try {
+        const src = c.createBufferSource();
+        src.buffer = buf;
+        src.connect(this.master);
+        src.start(0);
+      } catch (e) { /* ignore */ }
+    };
+    if (this.buffers[name]) { start(this.buffers[name]); return; }
+    this.load(name);
+    if (this.loading[name]) {
+      this.loading[name].then(() => {
+        if (this.buffers[name]) start(this.buffers[name]);
+      });
+    }
+  },
+};
+Voice.ensure();   // 预加载; AudioContext 在进入 VR 的点击里 resume
+
 // ================================================================ WebSocket
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -343,7 +419,13 @@ function connectWs() {
       S.aux.rel = [0, 0];
       log("头部控制: " + (m.mode === "stick" ? "手柄(Y+右摇杆)" : "头显"));
     }
+    else if (m.type === "voice_cfg") {
+      Voice.setCfg(m.on, m.volume);
+      log("语音提醒: " + (m.on ? "开" : "关") + " 音量 " +
+          Math.round((Number(m.volume) || 0) * 100) + "%");
+    }
     else if (m.type === "release_all") {
+      const wasActive = S.mode !== "idle";
       releaseAll();
       // 控制台的 reset / to_safe / 急停都应该回到"未激活", 不是"暂停接管"
       setMode("idle");
@@ -353,17 +435,24 @@ function connectWs() {
         S.aux.centerOnDone = true;
         markPoseMove();
       }
+      if (wasActive) Voice.play("deactivate", 1200);
       log("收到 " + (m.reason || "回位") + ": 已释放控制");
     }
     else if (m.type === "rec_state") {
       // 控制台/另一端开始或停止数采时同步 HUD 的 REC 状态。
       // saving=true 表示"停止已触发, 正在等 tar 落盘/下载", 期间 HUD 显示"正在保存中"。
+      const prevOn = S.rec.on, prevSaving = S.rec.saving;
       S.rec.on = !!m.on;
       S.rec.saving = !!m.saving;
       if (m.dir) S.rec.dir = m.dir;
       if (m.on) {
         S.rec.t0 = performance.now();
         if (!Array.isArray(S.rec.frames)) S.rec.frames = [];
+      }
+      if (!prevOn && S.rec.on) Voice.play("recStart", 1200);
+      if (!prevSaving && S.rec.saving) Voice.play("recSaving", 1200);
+      if (prevSaving && !S.rec.saving) {
+        Voice.play(m.reason === "discard" ? "recDiscard" : "recEnd", 1200);
       }
       S.hudDirty = true;
       log(m.saving ? ("数采保存中 " + (m.dir || ""))
@@ -951,6 +1040,7 @@ function enterTakeover() {
   wsSend({ type: "to_safe" });          // 接管 = zero -> safe
   markPoseMove();                       // 动作做完前离合禁用
   log("接管: zero -> safe (头部左右回正)");
+  Voice.play("activate", 1200);
 }
 
 // 头部左右回正: 机器人头部 yaw 归 0 (俯仰保持不变), 页面左右基准随之为 0。
@@ -979,6 +1069,7 @@ function exitTakeoverToZero() {
   S.aux.centerOnDone = true;
   markPoseMove();
   log("退出接管: 复位到零位 (reset); 头部保持可动, 回零完成后左右回中");
+  Voice.play("deactivate", 1200);
 }
 
 function togglePause() {
@@ -1020,6 +1111,7 @@ async function toggleRecord() {
     R.on = false;
     R.saving = true;
     S.hudDirty = true;
+    Voice.play("recSaving", 1200);
   }
   try {
     const r = await fetch("/api/action", {
@@ -1032,6 +1124,7 @@ async function toggleRecord() {
         R.on = true; R.t0 = performance.now(); R.frames = [];
         R.dir = j.dir || null; R.flash = "REC 开始";
         log("数采开始: " + (j.bag || ""));
+        Voice.play("recStart", 1200);
       } else {
         R.flash = "数采启动失败";
       }
@@ -1040,6 +1133,7 @@ async function toggleRecord() {
       if (j.dir) R.dir = j.dir;
       R.flash = "";                  // 真正结束后 HUD 不再显示任何录制标识
       log("数采结束 -> " + (j.dir || ""));
+      Voice.play("recEnd", 1200);
     }
   } catch (e) {
     R.saving = false;
@@ -1061,12 +1155,14 @@ async function discardRecording() {
   R.saving = true;
   R.frames = [];
   S.hudDirty = true;
+  Voice.play("recSaving", 1200);
   try {
     await fetch("/api/action", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "record_discard" }),
     });
     R.flash = "已丢弃本轮录制";
+    Voice.play("recDiscard", 1200);
   } catch (e) {
     R.flash = "丢弃请求失败";
   } finally {
@@ -1953,6 +2049,7 @@ async function checkSupport() {
 
 async function enterVR() {
   if (!navigator.xr) return;
+  Voice.unlock();          // 用户手势里 resume AudioContext, 否则语音播不出来
   try {
     S.xrStep = "requestSession";
     const opts = {
@@ -2047,6 +2144,7 @@ async function enterVR() {
 $("enter").addEventListener("click", enterVR);
 $("exit").addEventListener("click", () => S.session && S.session.end());
 $("flat").addEventListener("click", () => {
+  Voice.unlock();
   S.flat = !S.flat;
   $("flat").textContent = S.flat ? "停止桌面预览" : "桌面预览";
   log(S.flat ? "桌面预览开始" : "桌面预览结束");

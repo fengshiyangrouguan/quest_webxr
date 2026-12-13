@@ -43,6 +43,7 @@ from rosbag import OfficialBag
 HERE = Path(__file__).resolve().parent      # relay/
 ROOT = HERE.parent                          # 仓库根
 WEB = ROOT / "web"                          # 静态页目录
+VOICE_DIR = ROOT / "voice_zh_final"         # 语音提醒 wav
 
 ZERO_JSON = (json.dumps({"left": [0.0] * 6, "right": [0.0] * 6}) + "\n").encode()
 
@@ -56,6 +57,8 @@ DEFAULT_SETTINGS = {
     "path": "",                  # 空 = 副本不下载, 只留机器人 bags_local
     "width": 1280,
     "bitrate": 4000,
+    "voice_on": True,            # XR 语音提醒开关
+    "voice_volume": 0.8,         # 0.0 ~ 1.0
     "head_mode": "headset",      # headset | stick
 }
 
@@ -420,9 +423,12 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     fwd.clients.add(ws)
     fwd.stats["ws_clients"] = len(fwd.clients)
     print("[ws] %s 已连接" % request.remote, flush=True)
-    # 连上就同步一次头部控制模式（头显/手柄）
+    # 连上就同步一次头部控制模式（头显/手柄）和语音提醒配置
     q.put_nowait(json.dumps({"type": "head_mode",
                              "mode": load_settings()["head_mode"]}))
+    _vs = load_settings()
+    q.put_nowait(json.dumps({"type": "voice_cfg", "on": _vs["voice_on"],
+                             "volume": _vs["voice_volume"]}))
     # 补发 H.264 init 段（mp4mux 只发一次，晚连的页面否则没有 moov）
     for line in list(fwd.init_lines.values()):
         q.put_nowait(line.decode("utf-8", "replace"))
@@ -649,6 +655,18 @@ async def action_handler(request: web.Request) -> web.Response:
         await fwd.broadcast(json.dumps({"type": "head_mode", "mode": mode}))
         return web.json_response({"ok": True, "head_mode": mode})
 
+    if action == "voice_cfg":
+        on = bool(data.get("on", True))
+        try:
+            vol = float(data.get("volume", 0.8))
+        except (TypeError, ValueError):
+            vol = 0.8
+        vol = max(0.0, min(1.0, vol))
+        save_settings({"voice_on": on, "voice_volume": vol})
+        await fwd.broadcast(json.dumps(
+            {"type": "voice_cfg", "on": on, "volume": vol}))
+        return web.json_response({"ok": True, "on": on, "volume": vol})
+
     if action == "pick_folder":
         # 目录选择框只能在 relay 所在 PC 上弹; 头显/局域网其他设备拒绝
         if not _is_local_request(request.remote or ""):
@@ -711,6 +729,17 @@ async def static_handler(request: web.Request) -> web.Response:
     return web.FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
+async def voice_handler(request: web.Request) -> web.Response:
+    """语音提醒 wav: ROOT/voice_zh_final/ 下的文件 (禁止路径逃逸)。"""
+    name = request.match_info.get("name", "")
+    root = VOICE_DIR.resolve()
+    f = (VOICE_DIR / name).resolve()
+    if not str(f).startswith(str(root) + os.sep) or not f.is_file():
+        raise web.HTTPNotFound()
+    # no-store: 替换 voice_zh_final 里的同名 wav 后, 刷新页面就能拿到新文件
+    return web.FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
 def create_app(tcp_target: str) -> web.Application:
     app = web.Application()
     app["forwarder"] = TcpForwarder(tcp_target)
@@ -729,6 +758,7 @@ def create_app(tcp_target: str) -> web.Application:
     app.router.add_get("/api/recordings", recordings_list_handler)
     app.router.add_delete("/api/recordings/{name:.+}", recordings_delete_handler)
     app.router.add_post("/api/action", action_handler)
+    app.router.add_get("/voice/{name:.+}", voice_handler)
     app.router.add_get("/console", console_handler)
     app.router.add_get("/xr", xr_handler)
     app.router.add_get("/xr.html", xr_handler)
