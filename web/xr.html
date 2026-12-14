@@ -185,6 +185,10 @@ const S = {
   // mapVec 里最终角度 = 静态 ?yaw + armYaw。
   armYaw: 0,
   viewerYaw: null,          // 最近一帧头显水平朝向 (弧度); 无 XR 会话时为 null
+  // 控制台可调: 末端关节锁死 / 夹爪闭合位置 / 扳机阈值
+  armLock: false,
+  gripClose: 0.0,
+  gripTh: 0.5,
   // 外围子系统
   aux: {
     grip: { left: 0, right: 0 },     // 夹爪指令
@@ -206,6 +210,7 @@ const S = {
     headSentAt: 0,
     chassis: [0, 0],
     gripOn: { left: false, right: false },  // 是否已"碰过"扳机
+    gripClosed: { left: false, right: false }, // 阈值式夹爪: 当前是否闭合态
     lastChassisAt: 0,
     lastLiftAt: 0,
     liftBlocked: false,              // 手柄头部模式按住 Y 时, 右摇杆归头部, 升降台锁住
@@ -244,7 +249,7 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   S.lastError = "promise: " + ((r && (r.message || r.name)) || String(r));
 });
-function newClutch() { return { on: false, p0: null, q0: null }; }
+function newClutch() { return { on: false, p0: null, q0: null, lockRel: null }; }
 
 // ================================================================ 四元数 / 矩阵
 const qInv = (q) => [-q[0], -q[1], -q[2], q[3]];
@@ -423,6 +428,16 @@ function connectWs() {
       Voice.setCfg(m.on, m.volume);
       log("语音提醒: " + (m.on ? "开" : "关") + " 音量 " +
           Math.round((Number(m.volume) || 0) * 100) + "%");
+    }
+    else if (m.type === "arm_cfg") {
+      S.armLock = !!m.lock;
+      const gc = Number(m.grip_close);
+      if (isFinite(gc)) S.gripClose = Math.max(0, Math.min(CFG.GRIP_MAX, gc));
+      const gt = Number(m.grip_threshold);
+      if (isFinite(gt)) S.gripTh = Math.max(0.05, Math.min(0.95, gt));
+      log("末端锁死: " + (S.armLock ? "开" : "关") +
+          " | 夹爪闭合 " + S.gripClose.toFixed(2) +
+          " | 扳机阈值 " + Math.round(S.gripTh * 100) + "%");
     }
     else if (m.type === "release_all") {
       const wasActive = S.mode !== "idle";
@@ -620,8 +635,13 @@ function updateArm(side, poseObj, gp) {
     // 夹爪: 握持一接管就跟随当前扳机。原先要等扳机超过 GRIP_TOUCH 才发第一条,
     // 表现是"握住了但夹爪不动, 要再按一下扳机才跟上"。
     S.aux.gripOn[side] = true;
+    {
+      const tv0 = CFG.GRIP_INVERT ? (1 - (gp.trigger || 0)) : (gp.trigger || 0);
+      S.aux.gripClosed[side] = tv0 >= S.gripTh;   // 按当前扳机定开/闭
+    }
     st.p0 = { x: poseObj.position.x, y: poseObj.position.y, z: poseObj.position.z };
     st.q0 = qToArray(poseObj.orientation);
+    st.lockRel = null;                 // 新基准: 锁死状态下重新锁当前姿态
     S.smDp[side] = null;
     S.smDq[side] = null;
     S.prevHand[side] = null;
@@ -638,6 +658,18 @@ function updateArm(side, poseObj, gp) {
     wsSend({ type: "grab", side: side });
     log(`${side} 抓取, 建立基准 (${st.p0.x.toFixed(3)}, ${st.p0.y.toFixed(3)}, ${st.p0.z.toFixed(3)})${anchorNote}`);
     return;
+  }
+
+  // ---- 末端关节锁死: 锁住当前腕部姿态 ----
+  // 锁定期间手部怎么转都不改变目标姿态, 只保留平移。做法是每帧把 q0 跟着手
+  // 平移, 让"手相对 q0 的旋转"保持为锁定时那一帧的 lockRel; 这样解锁时姿态
+  // 不会跳, 之后的转动再叠加到锁定的姿态上。
+  if (S.armLock) {
+    const handQ = qToArray(poseObj.orientation);
+    if (!st.lockRel) st.lockRel = qMul(qInv(st.q0), handQ);
+    st.q0 = qMul(handQ, qInv(st.lockRel));
+  } else if (st.lockRel) {
+    st.lockRel = null;
   }
 
   // ---- 保护1: 断帧 (会话暂停/唤醒/切后台) 时平移抓取基准, 让 dp 保持不变
@@ -758,26 +790,26 @@ function updateAux(frame, dtf) {
     }
   }
 
-  // ---- 夹爪 (扳机) ----
-  // 核心: 扳机的"静止值"不能当成指令。
-  //   (1 - 0) * 1.5 = 1.5 是一个真实的运动指令, 会在连接/丢跟踪恢复时
-  //   把夹爪瞬间弹到全开。所以必须先"碰过扳机"才开始跟随, 否则完全不动。
+  // ---- 夹爪 (扳机, 阈值式) ----
+  // 扳机按过阈值 = 闭合态 (目标 = S.gripClose), 低于阈值-6% = 张开态 (目标 = 1.5)。
+  // 6% 回差防抖; 握持接管的那一帧按当前扳机直接定态, 不用先动扳机。
   for (const side of ["left", "right"]) {
     const it = S.inputs[side];
     if (!it || !it.tracked) continue;              // 丢跟踪: 保持不动
-    // 解锁(按住握持 = 机械臂跟手)时夹爪才可用;
-    // 锁定(松开握持)时机械臂和夹爪都保持当前状态 —— 一条指令都不发,
-    // 桥接侧是绝对目标, 自然停在原地。
-    // 进锁定时把"已接管"标志清掉: 再解锁要先动一下扳机才重新接管,
-    // 免得夹爪立刻跳到扳机当前位置上。
     if (!S.clutch[side].on) { A.gripOn[side] = false; continue; }
     const t = it.trig;
+    const tv = CFG.GRIP_INVERT ? (1 - t) : t;       // 统一成"按得越深越大"
+    const hyst = 0.06;
     if (!A.gripOn[side]) {
-      if (t <= CFG.GRIP_TOUCH) continue;           // 没碰过扳机 -> 一个指令都不发
-      A.gripOn[side] = true;                       // 碰了就从此跟随
+      A.gripOn[side] = true;
+      A.gripClosed[side] = tv >= S.gripTh;
+    } else if (A.gripClosed[side]) {
+      if (tv <= Math.max(0, S.gripTh - hyst)) A.gripClosed[side] = false;
+    } else if (tv >= S.gripTh) {
+      A.gripClosed[side] = true;
     }
-    const v = (CFG.GRIP_INVERT ? t : (1 - t)) * CFG.GRIP_MAX;
-    if (Math.abs(v - A.grip[side]) > 0.10) {
+    const v = A.gripClosed[side] ? S.gripClose : CFG.GRIP_MAX;
+    if (Math.abs(v - A.grip[side]) > 0.01) {
       A.grip[side] = v;
       wsSend({ type: "gripper",
                left: +A.grip.left.toFixed(2),

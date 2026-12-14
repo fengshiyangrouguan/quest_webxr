@@ -59,6 +59,9 @@ DEFAULT_SETTINGS = {
     "bitrate": 4000,
     "voice_on": True,            # XR 语音提醒开关
     "voice_volume": 0.8,         # 0.0 ~ 1.0
+    "arm_lock": False,           # 末端关节锁死（锁住腕部姿态）
+    "grip_close": 0.0,           # 夹爪"闭合"目标位置 0 ~ 1.5 (0=完全闭合)
+    "grip_threshold": 0.5,       # 扳机阈值 0.05 ~ 0.95 (超过=闭合, 低于阈值-6%=张开)
     "head_mode": "headset",      # headset | stick
 }
 
@@ -429,6 +432,10 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     _vs = load_settings()
     q.put_nowait(json.dumps({"type": "voice_cfg", "on": _vs["voice_on"],
                              "volume": _vs["voice_volume"]}))
+    q.put_nowait(json.dumps({"type": "arm_cfg",
+                             "lock": _vs["arm_lock"],
+                             "grip_close": _vs["grip_close"],
+                             "grip_threshold": _vs["grip_threshold"]}))
     # 补发 H.264 init 段（mp4mux 只发一次，晚连的页面否则没有 moov）
     for line in list(fwd.init_lines.values()):
         q.put_nowait(line.decode("utf-8", "replace"))
@@ -654,6 +661,27 @@ async def action_handler(request: web.Request) -> web.Response:
         save_settings({"head_mode": mode})
         await fwd.broadcast(json.dumps({"type": "head_mode", "mode": mode}))
         return web.json_response({"ok": True, "head_mode": mode})
+
+    if action == "arm_cfg":
+        lock = bool(data.get("lock", False))
+        try:
+            gc = float(data.get("grip_close", 0.0))
+        except (TypeError, ValueError):
+            gc = 0.0
+        try:
+            gt = float(data.get("grip_threshold", 0.5))
+        except (TypeError, ValueError):
+            gt = 0.5
+        gc = max(0.0, min(1.5, gc))
+        gt = max(0.05, min(0.95, gt))
+        save_settings({"arm_lock": lock, "grip_close": gc,
+                       "grip_threshold": gt})
+        await fwd.broadcast(json.dumps(
+            {"type": "arm_cfg", "lock": lock, "grip_close": gc,
+             "grip_threshold": gt}))
+        return web.json_response({"ok": True, "lock": lock,
+                                  "grip_close": gc,
+                                  "grip_threshold": gt})
 
     if action == "voice_cfg":
         on = bool(data.get("on", True))

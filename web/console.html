@@ -135,6 +135,23 @@
         <span id="voice-note" class="hint" style="margin:0"></span>
       </div>
 
+      <div class="bar">
+        <label><input type="checkbox" id="arm-lock"> 末端关节锁死</label>
+        <label style="display:flex;align-items:center;gap:6px">夹爪闭合位置
+          <input type="range" id="grip-close" min="0" max="1.5" step="0.05" style="width:150px">
+          <b id="grip-close-txt">0.00</b>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px">扳机阈值
+          <input type="range" id="grip-th" min="10" max="90" step="5" style="width:150px">
+          <b id="grip-th-txt">50%</b>
+        </label>
+        <span id="arm-cfg-note" class="hint" style="margin:0"></span>
+      </div>
+      <div class="hint">
+        末端关节锁死：锁住当前腕部姿态（VR 里转动双手不再改变末端朝向，平移仍有效）。
+        夹爪为阈值开关：扳机按过阈值 = 夹到「闭合位置」，低于阈值−6% = 张开。
+      </div>
+
       <div class="cams">
         <div class="cam"><span>左相机</span><video id="cam-left" muted autoplay playsinline></video><div class="fps" id="fps-left">--</div></div>
         <div class="cam"><span>头部相机</span><video id="cam-head" muted autoplay playsinline></video><div class="fps" id="fps-head">--</div></div>
@@ -225,6 +242,7 @@ const S = {
   keys: new Set(),
   arm: { on: false, side: "left", dp: [0, 0, 0], dq: [0, 0, 0, 1] },
   lift: null, head: [0, 0], chassis: [0, 0],
+  armCfg: { lock: false, grip_close: 0.0, grip_threshold: 0.5 },
   lastChassis: 0, lastLift: 0, lastHead: 0,
   tcpAt: 0,
 };
@@ -282,6 +300,10 @@ function connect() {
     else if (m.type === "head_mode") { applyHeadMode(m.mode); }
     else if (m.type === "voice_cfg") {
       fillVoice({ voice_on: m.on, voice_volume: m.volume });
+    }
+    else if (m.type === "arm_cfg") {
+      fillArmCfg({ arm_lock: m.lock, grip_close: m.grip_close,
+                   grip_threshold: m.grip_threshold });
     }
     else if (m.type === "release_all") { releaseArm(); flash("急停/回位：已释放控制"); }
     else if (m.type === "rec_state") {
@@ -476,6 +498,7 @@ function fillSettings() {
   $("set-width").value = s.width || 1280;
   $("set-bitrate").value = s.bitrate || 4000;
   fillVoice(s);
+  fillArmCfg(s);
   if (s.head_mode) applyHeadMode(s.head_mode);
 }
 function fillVoice(s) {
@@ -496,6 +519,38 @@ async function applyVoiceCfg() {
       "已保存：" + (on ? "开" : "关") + " / " + Math.round(volume * 100) + "%";
   } else {
     $("voice-note").textContent = "保存失败";
+  }
+}
+function fillArmCfg(s) {
+  const lock = !!(s && s.arm_lock);
+  let gc = (s && s.grip_close !== undefined) ? Number(s.grip_close) : 0;
+  if (!isFinite(gc)) gc = 0;
+  gc = Math.max(0, Math.min(1.5, gc));
+  let gt = (s && s.grip_threshold !== undefined) ? Number(s.grip_threshold) : 0.5;
+  if (!isFinite(gt)) gt = 0.5;
+  gt = Math.max(0.1, Math.min(0.9, gt));
+  S.armCfg = { lock: lock, grip_close: gc, grip_threshold: gt };
+  $("arm-lock").checked = lock;
+  $("grip-close").value = gc;
+  $("grip-close-txt").textContent = gc.toFixed(2);
+  $("grip-th").value = Math.round(gt * 100);
+  $("grip-th-txt").textContent = Math.round(gt * 100) + "%";
+}
+async function applyArmCfg() {
+  const c = {
+    lock: $("arm-lock").checked,
+    grip_close: +$("grip-close").value,
+    grip_threshold: (+$("grip-th").value) / 100,
+  };
+  const r = await post(Object.assign({ action: "arm_cfg" }, c));
+  $("arm-cfg-note").textContent = (r && r.ok)
+    ? ("已保存：锁死 " + (c.lock ? "开" : "关") + " / 闭合 " +
+       c.grip_close.toFixed(2) + " / 阈值 " +
+       Math.round(c.grip_threshold * 100) + "%")
+    : "保存失败";
+  if (r && r.ok) {
+    fillArmCfg({ arm_lock: c.lock, grip_close: c.grip_close,
+                 grip_threshold: c.grip_threshold });
   }
 }
 function readSettings() {
@@ -629,9 +684,10 @@ function controlTick() {
   const dx = (k.has("w") ? 1 : 0) - (k.has("s") ? 1 : 0);
   const dy = (k.has("a") ? 1 : 0) - (k.has("d") ? 1 : 0);
   const dz = (k.has("q") ? 1 : 0) - (k.has("e") ? 1 : 0);
-  const rx = (k.has("r") ? 1 : 0) - (k.has("f") ? 1 : 0);
-  const ry = (k.has("t") ? 1 : 0) - (k.has("g") ? 1 : 0);
-  const rz = (k.has("y") ? 1 : 0) - (k.has("h") ? 1 : 0);
+  const rotLocked = !!(S.armCfg && S.armCfg.lock);
+  const rx = rotLocked ? 0 : ((k.has("r") ? 1 : 0) - (k.has("f") ? 1 : 0));
+  const ry = rotLocked ? 0 : ((k.has("t") ? 1 : 0) - (k.has("g") ? 1 : 0));
+  const rz = rotLocked ? 0 : ((k.has("y") ? 1 : 0) - (k.has("h") ? 1 : 0));
   const gripDir = (k.has("z") ? 1 : 0) - (k.has("x") ? 1 : 0);
   const moving = dx || dy || dz || rx || ry || rz;
 
@@ -754,6 +810,17 @@ function bindButtons() {
       $("voice-note").textContent = "试听失败";
     }
   };
+
+  // 末端锁死 / 夹爪闭合位置 / 扳机阈值
+  $("arm-lock").onchange = applyArmCfg;
+  $("grip-close").oninput = () => {
+    $("grip-close-txt").textContent = (+$("grip-close").value).toFixed(2);
+  };
+  $("grip-close").onchange = applyArmCfg;
+  $("grip-th").oninput = () => {
+    $("grip-th-txt").textContent = $("grip-th").value + "%";
+  };
+  $("grip-th").onchange = applyArmCfg;
 
   document.querySelectorAll('input[name="headmode"]').forEach((r) => {
     r.onchange = () => post({ action: "head_mode", mode: r.value }).then(() => applyHeadMode(r.value));
