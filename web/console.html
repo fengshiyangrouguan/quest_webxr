@@ -148,8 +148,8 @@
         <span id="arm-cfg-note" class="hint" style="margin:0"></span>
       </div>
       <div class="hint">
-        末端关节锁死：锁住当前腕部姿态（VR 里转动双手不再改变末端朝向，平移仍有效）。
-        夹爪为阈值开关：扳机按过阈值 = 夹到「闭合位置」，低于阈值−6% = 张开。
+        末端姿态锁：锁定时工具世界朝向固定为「锁定安全位」的朝向，只有平移有效；
+        只能在未激活态切换。夹爪为阈值开关：扳机按过阈值 = 夹到「闭合位置」，低于阈值−6% = 张开。
       </div>
 
       <div class="cams">
@@ -243,6 +243,7 @@ const S = {
   arm: { on: false, side: "left", dp: [0, 0, 0], dq: [0, 0, 0, 1] },
   lift: null, head: [0, 0], chassis: [0, 0],
   armCfg: { lock: false, grip_close: 0.0, grip_threshold: 0.5 },
+  xrMode: "idle",
   lastChassis: 0, lastLift: 0, lastHead: 0,
   tcpAt: 0,
 };
@@ -283,6 +284,7 @@ function connect() {
     fetch("/api/settings").then((r) => r.json()).then((s) => { S.settings = s; fillSettings(); });
     fetch("/api/state").then((r) => r.json()).then((d) => {
       S.stats = d.stats; renderPills();
+      if (d.mode) { S.xrMode = d.mode; renderArmLockGate(); }
       if (d.recording) { S.rec = Object.assign({ saving: false }, d.recording); renderRec(); }
     });
   };
@@ -304,6 +306,10 @@ function connect() {
     else if (m.type === "arm_cfg") {
       fillArmCfg({ arm_lock: m.lock, grip_close: m.grip_close,
                    grip_threshold: m.grip_threshold });
+    }
+    else if (m.type === "xr_mode") {
+      S.xrMode = m.mode || "idle";
+      renderArmLockGate();
     }
     else if (m.type === "release_all") { releaseArm(); flash("急停/回位：已释放控制"); }
     else if (m.type === "rec_state") {
@@ -535,22 +541,39 @@ function fillArmCfg(s) {
   $("grip-close-txt").textContent = gc.toFixed(2);
   $("grip-th").value = Math.round(gt * 100);
   $("grip-th-txt").textContent = Math.round(gt * 100) + "%";
+  renderArmLockGate();
+}
+function renderArmLockGate() {
+  const idle = S.xrMode === "idle";
+  $("arm-lock").disabled = !idle;
+  $("arm-lock").title = idle ? "" : "只能在未激活态切换锁定";
 }
 async function applyArmCfg() {
+  const wantLock = $("arm-lock").checked;
+  const curLock = !!(S.armCfg && S.armCfg.lock);
+  if (S.xrMode !== "idle" && wantLock !== curLock) {
+    $("arm-cfg-note").textContent = "锁定只能在未激活态切换";
+    $("arm-lock").checked = curLock;
+    return;
+  }
   const c = {
-    lock: $("arm-lock").checked,
+    lock: wantLock,
     grip_close: +$("grip-close").value,
     grip_threshold: (+$("grip-th").value) / 100,
   };
   const r = await post(Object.assign({ action: "arm_cfg" }, c));
-  $("arm-cfg-note").textContent = (r && r.ok)
-    ? ("已保存：锁死 " + (c.lock ? "开" : "关") + " / 闭合 " +
-       c.grip_close.toFixed(2) + " / 阈值 " +
-       Math.round(c.grip_threshold * 100) + "%")
-    : "保存失败";
   if (r && r.ok) {
+    $("arm-cfg-note").textContent = "已保存：锁死 " + (c.lock ? "开" : "关") +
+      " / 闭合 " + c.grip_close.toFixed(2) + " / 阈值 " +
+      Math.round(c.grip_threshold * 100) + "%";
     fillArmCfg({ arm_lock: c.lock, grip_close: c.grip_close,
                  grip_threshold: c.grip_threshold });
+  } else {
+    $("arm-cfg-note").textContent = (r && r.error) || "保存失败";
+    if (S.armCfg) {
+      fillArmCfg({ arm_lock: S.armCfg.lock, grip_close: S.armCfg.grip_close,
+                   grip_threshold: S.armCfg.grip_threshold });
+    }
   }
 }
 function readSettings() {

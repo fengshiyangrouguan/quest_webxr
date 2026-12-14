@@ -27,8 +27,11 @@ class ResetMixin:
         return self._start_pose_move(POSES["zero"], "reset")
 
     def request_to_safe(self):
-        """to_safe = 回安全位形。只动机械臂, 不碰头部。"""
-        return self._start_pose_move(POSES["safe"], "to_safe")
+        """to_safe = 回安全位形。只动机械臂, 不碰头部。
+        末端姿态锁开启时用 safe_lock (腕部锁定用的安全位)。"""
+        target = (POSES["safe_lock"] if getattr(self, "arm_lock", False)
+                  else POSES["safe"])
+        return self._start_pose_move(target, "to_safe")
 
     def _start_pose_move(self, target, tag):
         if self.resetting:

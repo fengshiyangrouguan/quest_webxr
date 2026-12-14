@@ -57,6 +57,7 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
         self.resetting = False
         self.move_tag = ""              # 最近一次位形动作: "reset" / "to_safe"
         self.pose_moves = 0             # 位形动作完成计数 (页面据此判断回位结束)
+        self.arm_lock = False           # 末端姿态锁 (锁定腕部, 控制台切换)
         self.aux_actual = {}
         self.last_input = 0.0
         self.running = True
@@ -190,6 +191,8 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
             self.dq[side] = [0.0, 0.0, 0.0, 1.0]
             self.last_input = time.perf_counter()
         print("  [grab] %s 基准 = (%.4f, %.4f, %.4f)" % ((side,) + p), flush=True)
+        if self.arm_lock:
+            print("  [grab] 末端姿态锁: 姿态目标固定为 LOCK_QUAT", flush=True)
         return True
 
     def end_grab(self, side):
@@ -198,6 +201,19 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
             self.grab[side] = None
             self.last_input = time.perf_counter()
         print("  [release] %s 保持当前位置" % side, flush=True)
+
+    def set_arm_lock(self, on):
+        """控制台切换末端姿态锁; 只允许未抓取时改 (安全网)。"""
+        with self.lock:
+            busy = any(self.grab[s] is not None for s in SIDES)
+        if busy:
+            print("  [lock] 忽略: 有抓取中", flush=True)
+            return False
+        self.arm_lock = bool(on)
+        print("  [lock] 末端姿态锁 %s (to_safe -> %s)"
+              % ("开" if self.arm_lock else "关",
+                 "safe_lock" if self.arm_lock else "safe"), flush=True)
+        return True
 
     def set_delta(self, side, dp, dq):
         with self.lock:

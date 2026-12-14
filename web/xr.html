@@ -218,7 +218,7 @@ const S = {
   // 模式与按键
   mode: "idle",            // idle | takeover | paused
   headMode: "headset",     // headset | stick（由 PC 控制台切换）
-  rec: { on: false, saving: false, t0: 0, frames: [], dir: null, flash: "", flashAt: 0 },
+  rec: { on: false, saving: false, discarding: false, t0: 0, frames: [], dir: null, flash: "", flashAt: 0 },
   btn: { xDown: false, xT: 0, xLong: false,
          aDown: false, aT: 0, aLong: false,
          bDown: false, bT: 0, bLong: false,
@@ -249,7 +249,7 @@ window.addEventListener("unhandledrejection", (e) => {
   const r = e.reason;
   S.lastError = "promise: " + ((r && (r.message || r.name)) || String(r));
 });
-function newClutch() { return { on: false, p0: null, q0: null, lockRel: null }; }
+function newClutch() { return { on: false, p0: null, q0: null }; }
 
 // ================================================================ 四元数 / 矩阵
 const qInv = (q) => [-q[0], -q[1], -q[2], q[3]];
@@ -384,6 +384,8 @@ function connectWs() {
     S.wsOk = true;
     $("s-ws").textContent = "✔ 已连接"; $("s-ws").className = "ok";
     log("通道已连接 " + url);
+    // 重连后让 relay/控制台知道当前接管状态 (锁定开关是否允许切换)
+    wsSend({ type: "mode", mode: S.mode });
   };
   ws.onclose = () => {
     S.wsOk = false;
@@ -462,12 +464,21 @@ function connectWs() {
       if (m.dir) S.rec.dir = m.dir;
       if (m.on) {
         S.rec.t0 = performance.now();
+        S.rec.discarding = false;
         if (!Array.isArray(S.rec.frames)) S.rec.frames = [];
       }
+      const discard = (m.reason === "discard") || !!S.rec.discarding;
+      if (m.reason === "discard") S.rec.discarding = true;
       if (!prevOn && S.rec.on) Voice.play("recStart", 1200);
-      if (!prevSaving && S.rec.saving) Voice.play("recSaving", 1200);
+      // 正常停止才播"录制保存中"; B 丢弃不播保存中, 只在完成时播"已丢弃"
+      if (!prevSaving && S.rec.saving && !discard) Voice.play("recSaving", 1200);
       if (prevSaving && !S.rec.saving) {
-        Voice.play(m.reason === "discard" ? "recDiscard" : "recEnd", 1200);
+        if (discard) {
+          Voice.play("recDiscard", 1200);
+          S.rec.discarding = false;
+        } else {
+          Voice.play("recEnd", 1200);
+        }
       }
       S.hudDirty = true;
       log(m.saving ? ("数采保存中 " + (m.dir || ""))
@@ -641,7 +652,6 @@ function updateArm(side, poseObj, gp) {
     }
     st.p0 = { x: poseObj.position.x, y: poseObj.position.y, z: poseObj.position.z };
     st.q0 = qToArray(poseObj.orientation);
-    st.lockRel = null;                 // 新基准: 锁死状态下重新锁当前姿态
     S.smDp[side] = null;
     S.smDq[side] = null;
     S.prevHand[side] = null;
@@ -660,17 +670,8 @@ function updateArm(side, poseObj, gp) {
     return;
   }
 
-  // ---- 末端关节锁死: 锁住当前腕部姿态 ----
-  // 锁定期间手部怎么转都不改变目标姿态, 只保留平移。做法是每帧把 q0 跟着手
-  // 平移, 让"手相对 q0 的旋转"保持为锁定时那一帧的 lockRel; 这样解锁时姿态
-  // 不会跳, 之后的转动再叠加到锁定的姿态上。
-  if (S.armLock) {
-    const handQ = qToArray(poseObj.orientation);
-    if (!st.lockRel) st.lockRel = qMul(qInv(st.q0), handQ);
-    st.q0 = qMul(handQ, qInv(st.lockRel));
-  } else if (st.lockRel) {
-    st.lockRel = null;
-  }
+  // 末端姿态锁由桥接层执行 (grab 时姿态目标固定为 LOCK_QUAT), 页面只发平移;
+  // 页面侧不再改 q0, 避免和桥接的锁定语义重复。
 
   // ---- 保护1: 断帧 (会话暂停/唤醒/切后台) 时平移抓取基准, 让 dp 保持不变
   // XR 帧循环暂停后恢复, 手部位姿常常会跳一下; 如果不处理, 那一跳会直接变成末端瞬移。
@@ -1041,6 +1042,7 @@ function setMode(mode) {
   if (S.mode === mode) return;
   S.mode = mode;
   S.hudDirty = true;
+  wsSend({ type: "mode", mode: mode });
 }
 
 // 机器人头部当前【目标】(status 的 aux.head, 3 位小数)。
@@ -1155,6 +1157,7 @@ async function toggleRecord() {
       if (j.ok) {
         R.on = true; R.t0 = performance.now(); R.frames = [];
         R.dir = j.dir || null; R.flash = "REC 开始";
+        R.discarding = false;
         log("数采开始: " + (j.bag || ""));
         Voice.play("recStart", 1200);
       } else {
@@ -1185,18 +1188,30 @@ async function discardRecording() {
   }
   R.on = false;
   R.saving = true;
+  R.discarding = true;
   R.frames = [];
   S.hudDirty = true;
-  Voice.play("recSaving", 1200);
+  // 注意: B 丢弃不播"录制保存中", 只等真正丢弃完成后播"本轮录制已丢弃"
   try {
-    await fetch("/api/action", {
+    const r = await fetch("/api/action", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "record_discard" }),
     });
-    R.flash = "已丢弃本轮录制";
-    Voice.play("recDiscard", 1200);
+    const j = await r.json();
+    if (j && j.ok) {
+      R.flash = "已丢弃本轮录制";
+      // 正常由 relay 的 finish broadcast 播 recDiscard; 这里兜底, 只播一次
+      if (R.discarding) {
+        Voice.play("recDiscard", 1200);
+        R.discarding = false;
+      }
+    } else {
+      R.flash = "丢弃失败";
+      R.discarding = false;
+    }
   } catch (e) {
     R.flash = "丢弃请求失败";
+    R.discarding = false;
   } finally {
     R.saving = false;
   }
@@ -1719,7 +1734,7 @@ function drawHudTexture(gl) {
 
   // 右下角: 录制中显示 ●REC; 停止后先显示"正在保存中", 真正结束才消失
   let recTxt = "";
-  if (S.rec.saving) recTxt = "\u25cf 正在保存中";
+  if (S.rec.saving) recTxt = S.rec.discarding ? "\u25cf 正在丢弃中" : "\u25cf 正在保存中";
   else if (S.rec.on) recTxt = "\u25cf REC " + S.rec.frames.length;
   else if (S.rec.flash) recTxt = S.rec.flash;
   if (recTxt) {

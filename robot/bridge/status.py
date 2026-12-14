@@ -52,6 +52,7 @@ class StatusMixin:
                 "resetting": self.resetting,
                 "move_tag": self.move_tag,
                 "pose_moves": self.pose_moves,
+                "arm_lock": self.arm_lock,
                 "grip_max": GRIPPER_MAX,
                 "lift_max": LIFT_MAX,
                 "safe_joints": SAFE_JOINTS,

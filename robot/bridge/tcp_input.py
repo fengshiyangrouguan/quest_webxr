@@ -135,6 +135,10 @@ def tcp_source(bridge: Bridge, port, cam_on=True):
                     if mtype == "to_safe":
                         bridge.request_to_safe()      # to_safe = 回 safe
                         continue
+                    if mtype == "arm_lock":
+                        # 控制台切换末端姿态锁; 只允许未抓取时改
+                        bridge.set_arm_lock(bool(msg.get("on", False)))
+                        continue
                     if mtype == "stop":
                         bridge.soft_stop()            # 急停(软): 保持当前位置
                         continue

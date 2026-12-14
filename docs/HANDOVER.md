@@ -201,15 +201,18 @@ pkill -f '^python3 -u -m robot\.bridge\.main'
 ### 5.2 PC 控制台
 
 - **① 状态/数采**：双臂状态、设备连接、回零/安全位/急停、进入数采、头部模式、语音提醒（开关/音量/试听）、
-  末端关节锁死、夹爪闭合位置/扳机阈值、三路画面
+  末端姿态锁、夹爪闭合位置/扳机阈值、三路画面
 - **② 机器人控制**：底盘/左臂/右臂/升降台/头部 五个独立按钮；WASD + 机械臂 QE/RF/TG/YH/ZX；Shift 慢速
 - **③ 数采设置**：项目名 / 副本保存路径（用「选择…」弹窗选文件夹）/ 头部宽度 / 码率；已录制列表 + 删除
 - **语音提醒**：wav 在 `voice_zh_final/`，relay 路由 `/voice/{name}`；`voice_on` / `voice_volume`
   存 settings，`/api/action voice_cfg` 广播；XR 用 Web Audio 预加载（进入 VR 点击时 resume），
   触发点见 README「语音提醒」。
-- **末端锁死 / 夹爪阈值**：`arm_lock` / `grip_close` / `grip_threshold` 存 settings，
-  `/api/action arm_cfg` 广播；XR 锁死时每帧把 `q0` 跟着手平移，使手相对 `q0` 的旋转保持
-  锁定时那一帧（姿态不跳、平移照常）；夹爪按阈值二值化，带 6% 回差，闭合目标 = `grip_close`。
+- **末端姿态锁 / 夹爪阈值**：`arm_lock` / `grip_close` / `grip_threshold` 存 settings，
+  `/api/action arm_cfg` 广播；锁定只能在 XR `idle` 时切换（relay 用 `xr_mode` 门控，
+  桥接在有 grab 时忽略作为兜底）。锁定时桥接 servo 把姿态目标固定为 `LOCK_QUAT`
+  （`robot/poses.py`，对应 `POSES["safe_lock"]`），位置照常跟手；`to_safe` 在锁定态用
+  `safe_lock`，正常态仍用 `safe`。夹爪按阈值二值化，带 6% 回差，闭合目标 = `grip_close`。
+  XR 页面在 `setMode` 时把 `idle/takeover/paused` 发给 relay，控制台据此禁用锁定开关。
 
 ---
 

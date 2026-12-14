@@ -289,6 +289,10 @@ class TcpForwarder:
             self.init_lines.clear()
             self.init_buf.clear()
             print(f"[tcp] 已连接机器人 {self.addr[0]}:{self.addr[1]}", flush=True)
+            # 桥接重连后同步一次锁定状态, 否则桥接不知道控制台的 arm_lock
+            _ls = load_settings()
+            self.send(json.dumps({"type": "arm_lock",
+                                  "on": _ls["arm_lock"]}).encode())
             try:
                 while True:
                     # 收发数据部分，等待收reader数据，然后广播给websocket客户端
@@ -436,6 +440,8 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                              "lock": _vs["arm_lock"],
                              "grip_close": _vs["grip_close"],
                              "grip_threshold": _vs["grip_threshold"]}))
+    q.put_nowait(json.dumps({"type": "xr_mode",
+                             "mode": request.app.get("xr_mode", "idle")}))
     # 补发 H.264 init 段（mp4mux 只发一次，晚连的页面否则没有 moov）
     for line in list(fwd.init_lines.values()):
         q.put_nowait(line.decode("utf-8", "replace"))
@@ -461,6 +467,17 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 _log_diag(m)
                 continue
 
+            # XR 的接管状态: 只用于控制台判断"锁定只能在未激活态切换",
+            # 不往机器人转发 (桥接不认识这个类型)。
+            if isinstance(m, dict) and m.get("type") == "mode":
+                md = m.get("mode")
+                if md in ("idle", "takeover", "paused"):
+                    request.app["xr_mode"] = md
+                    request.app["xr_mode_ws"] = ws
+                    await fwd.broadcast(json.dumps(
+                        {"type": "xr_mode", "mode": md}))
+                continue
+
             fwd.send(payload)
             if isinstance(m, dict):
                 rec.write(m)          # 数采: 记录下行的控制指令
@@ -482,6 +499,15 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     finally:
         fwd.detach(ws)
         print("[ws] %s 已断开" % request.remote, flush=True)
+        # XR 页面断开: 状态回到 idle, 避免控制台的锁定开关一直被禁用
+        if request.app.get("xr_mode_ws") is ws:
+            request.app["xr_mode"] = "idle"
+            request.app["xr_mode_ws"] = None
+            try:
+                await fwd.broadcast(json.dumps(
+                    {"type": "xr_mode", "mode": "idle"}))
+            except Exception:
+                pass
         if not fwd.clients:
             await fwd.zero()
 
@@ -539,6 +565,7 @@ async def state_handler(request: web.Request) -> web.Response:
     return web.json_response({
         "stats": fwd.snapshot(),
         "settings": load_settings(),
+        "mode": request.app.get("xr_mode", "idle"),
         "recording": {"on": rec.on, "frames": rec.n,
                       "dir": str(rec.dir) if rec.dir else None},
         "bag": {"on": request.app["bag"].on, "name": request.app["bag"].name},
@@ -596,7 +623,8 @@ async def _stop_recording(app: web.Application, reason: str = "",
             ready = await asyncio.to_thread(bag.wait_ready, info["name"], 60.0)
             robot_bag = (ready.get("tar")
                          or "/home/xr/bagfiles/bags_local/%s.tar" % info["name"])
-            if sess.get("download") and ready.get("ok"):
+            if sess.get("download") and ready.get("ok") and not discard:
+                # 丢弃不需要 PC 副本: 之前会先下载整个 tar 再删除, 白等一次 SFTP。
                 dl = await asyncio.to_thread(
                     bag.download, info["name"], Path(sess["dir"]), 60.0)
         if discard and info.get("name"):
@@ -663,22 +691,31 @@ async def action_handler(request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "head_mode": mode})
 
     if action == "arm_cfg":
-        lock = bool(data.get("lock", False))
+        cur = load_settings()
+        lock = bool(data["lock"]) if "lock" in data else bool(cur["arm_lock"])
         try:
-            gc = float(data.get("grip_close", 0.0))
+            gc = float(data.get("grip_close", cur["grip_close"]))
         except (TypeError, ValueError):
-            gc = 0.0
+            gc = cur["grip_close"]
         try:
-            gt = float(data.get("grip_threshold", 0.5))
+            gt = float(data.get("grip_threshold", cur["grip_threshold"]))
         except (TypeError, ValueError):
-            gt = 0.5
+            gt = cur["grip_threshold"]
         gc = max(0.0, min(1.5, gc))
         gt = max(0.05, min(0.95, gt))
+        lock_changed = (lock != bool(cur["arm_lock"]))
+        mode = request.app.get("xr_mode", "idle")
+        if lock_changed and mode not in ("idle", None):
+            return web.json_response(
+                {"ok": False, "error": "锁定只能在未激活态切换"},
+                status=400)
         save_settings({"arm_lock": lock, "grip_close": gc,
                        "grip_threshold": gt})
         await fwd.broadcast(json.dumps(
             {"type": "arm_cfg", "lock": lock, "grip_close": gc,
              "grip_threshold": gt}))
+        if lock_changed:
+            fwd.send(json.dumps({"type": "arm_lock", "on": lock}).encode())
         return web.json_response({"ok": True, "lock": lock,
                                   "grip_close": gc,
                                   "grip_threshold": gt})
@@ -776,6 +813,8 @@ def create_app(tcp_target: str) -> web.Application:
     app["bag"] = OfficialBag(host)
     app["rec_lock"] = asyncio.Lock()
     app["rec_session"] = None
+    app["xr_mode"] = "idle"
+    app["xr_mode_ws"] = None
 
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/version", version_handler)
