@@ -12,7 +12,7 @@
 
 ```
 Quest 浏览器 (xr.html)
-    │  wss  (JSON 行: grab / delta / gripper / head / lift / chassis / reset)
+    │  wss  (JSON 行: grab / delta / gripper / head / lift / chassis / wrist / reset)
     ▼
 PC: serve.py  :8080   HTTPS + WebSocket + 静态页
     │  原样转发 / 接收机器人状态
@@ -257,6 +257,7 @@ target_q = q_mul(grab[3:7], dq)
 {"type":"head","pitch":0.3,"yaw":0.5}               // 弧度
 {"type":"lift","pos":0.70}                          // 0..0.78 m
 {"type":"chassis","vx":0.05,"vyaw":0.0}             // 0.4s 超时归零
+{"type":"wrist","left":0.02,"right":0.0}            // 腕部精准增量 rad (需 arm_lock + 对应 grab)
 {"type":"reset"}                                    // 双臂 → 安全位形
 ```
 
@@ -283,8 +284,9 @@ target_q = q_mul(grab[3:7], dq)
 |---|---|
 | **握持 Grip** | **按住 = 解锁**（机械臂跟手）；**松开 = 锁定**（机械臂原地锁住）。只管机械臂 |
 | **扳机 Trigger** | 夹爪 0..1 → 0..1.5；**只在锁定（松开握持）时可操作**，解锁期间一个指令都不发；重新锁定后要再动一下扳机才接管 |
-| **左摇杆** | 底盘：Y 前进、X 转向（**随时可用，不绑 deadman**，死区 0.25） |
-| **右摇杆 Y** | 升降台，0.12 m/s 积分（**随时可用，不绑 deadman**） |
+| **左摇杆** | 底盘：Y 前进、X 转向（精准控制模式关闭时**随时可用，不绑 deadman**，死区 0.25） |
+| **右摇杆 Y** | 升降台，0.12 m/s 积分（精准控制模式关闭时**随时可用，不绑 deadman**） |
+| **左/右摇杆 X**（精准控制模式） | 腕部锁死时：左/右腕 j6 微调（绕工具 z 轴偏移，`WRIST_RATE=0.5 rad/s`，限幅 ±1.2 rad）；接管态按住握持才生效；此时底盘、升降台、手柄头部摇杆暂停 |
 | **头显朝向** | 头部 yaw/pitch，弧度，按 X1 限位夹紧 |
 | **长按 X** | 接管：zero → safe（进入接管态；头部左右回正） |
 | **短按 X**（接管/暂停态） | 暂停 / 恢复（暂停时离合无效） |

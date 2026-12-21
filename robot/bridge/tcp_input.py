@@ -140,6 +140,12 @@ def tcp_source(bridge: Bridge, port, cam_on=True):
                         # 控制台切换末端姿态锁; 只允许未抓取时改
                         bridge.set_arm_lock(bool(msg.get("on", False)))
                         continue
+                    if mtype == "wrist":
+                        # 精准控制模式：增量 (rad)，桥接按工具 z 轴叠加到锁定姿态
+                        for s in SIDES:
+                            if s in msg:
+                                bridge.add_wrist_delta(s, msg[s])
+                        continue
                     if mtype == "stop":
                         bridge.soft_stop()            # 急停(软): 保持当前位置
                         continue

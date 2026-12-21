@@ -165,7 +165,8 @@ pkill -f '^python3 -u -m robot\.bridge\.main'
 | 长按 A / 长按 B | 录制开关 / 丢弃本轮录制 |
 | 握持 | deadman：按住才跟手（仅 takeover 态） |
 | 扳机 | 夹爪阈值开关：按过阈值=夹到「闭合位置」，低于阈值−6%=张开；阈值/闭合位置在控制台页面 1 调 |
-| 左摇杆 / 右摇杆 Y | 底盘 / 升降台 |
+| 左摇杆 / 右摇杆 Y | 底盘 / 升降台（精准控制模式关闭时） |
+| 左/右摇杆 X（精准控制模式） | 腕部锁死时微调左/右腕 j6；此时底盘、升降台、手柄头部摇杆暂停 |
 | 头部 | 头显模式跟随头显；手柄模式按住 **Y** + 右摇杆 |
 
 头部控制模式由 PC 控制台切换，relay 广播 `head_mode` 到头显。
@@ -201,7 +202,7 @@ pkill -f '^python3 -u -m robot\.bridge\.main'
 ### 5.2 PC 控制台
 
 - **① 状态/数采**：双臂状态、设备连接、回零/安全位/急停、进入数采、头部模式、语音提醒（开关/音量/试听）、
-  末端姿态锁、夹爪闭合位置/扳机阈值、三路画面
+  末端姿态锁、精准控制模式、夹爪闭合位置/扳机阈值、三路画面
 - **② 机器人控制**：底盘/左臂/右臂/升降台/头部 五个独立按钮；WASD + 机械臂 QE/RF/TG/YH/ZX；Shift 慢速
 - **③ 数采设置**：项目名 / 副本保存路径（用「选择…」弹窗选文件夹）/ 头部宽度 / 码率；已录制列表 + 删除
 - **④ 导航 / 地图**：地图列表/加载、OccupancyGrid 画布、建图/定位、导航点增删/记录/前往、多点路线、规划轨迹；
@@ -216,11 +217,14 @@ pkill -f '^python3 -u -m robot\.bridge\.main'
 - **语音提醒**：wav 在 `voice_zh_final/`，relay 路由 `/voice/{name}`；`voice_on` / `voice_volume`
   存 settings，`/api/action voice_cfg` 广播；XR 用 Web Audio 预加载（进入 VR 点击时 resume），
   触发点见 README「语音提醒」。
-- **末端姿态锁 / 夹爪阈值**：`arm_lock` / `grip_close` / `grip_threshold` 存 settings，
+- **末端姿态锁 / 精准控制 / 夹爪阈值**：`arm_lock` / `precision` / `grip_close` / `grip_threshold` 存 settings，
   `/api/action arm_cfg` 广播；锁定只能在 XR `idle` 时切换（relay 用 `xr_mode` 门控，
-  桥接在有 grab 时忽略作为兜底）。锁定时桥接 servo 把姿态目标固定为 `LOCK_QUAT`
+  桥接在有 grab 时忽略作为兜底）。锁定时桥接 servo 把姿态目标固定为 `LOCK_QUAT`（精准模式下再叠加 `wrist_offset`）
   （`robot/poses.py`，对应 `POSES["safe_lock"]`），位置照常跟手；`to_safe` 在锁定态用
-  `safe_lock`，正常态仍用 `safe`。夹爪按阈值二值化，带 6% 回差，闭合目标 = `grip_close`。
+  `safe_lock`，正常态仍用 `safe`。精准控制模式在锁定安全位姿态上叠加工具 z 轴偏移：
+  XR 左右摇杆 X 轴发送 `wrist` 增量，桥接 `wrist_offset` 限幅 `WRIST_LIMIT`；仅接管态、
+  按住对应握持时生效，模式开启期间底盘/升降台/手柄头部摇杆不处理；`reset`/`to_safe`/急停
+  清偏移。夹爪按阈值二值化，带 6% 回差，闭合目标 = `grip_close`。
   XR 页面在 `setMode` 时把 `idle/takeover/paused` 发给 relay，控制台据此禁用锁定开关。
 
 ---

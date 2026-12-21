@@ -37,6 +37,7 @@ class ResetMixin:
         if self.resetting:
             print("  [%s] 忽略: 位形动作进行中" % tag, flush=True)
             return False
+        self.reset_wrist()
         self.resetting = True
         self.move_tag = tag
         threading.Thread(target=self._do_pose_move, args=(target, tag),

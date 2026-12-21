@@ -78,7 +78,8 @@
     <table>
       <tr><td><span class="kbd">握持</span></td><td>按住跟手并重锚方向，松开锁定（仅接管态有效）</td></tr>
       <tr><td><span class="kbd">扳机</span></td><td>夹爪（锁定态才发指令）</td></tr>
-      <tr><td><span class="kbd">左摇杆</span> / <span class="kbd">右摇杆 Y</span></td><td>底盘 / 升降台</td></tr>
+      <tr><td><span class="kbd">左摇杆</span> / <span class="kbd">右摇杆 Y</span></td><td>底盘 / 升降台（精准控制模式关闭时）</td></tr>
+      <tr><td><span class="kbd">左/右摇杆 X</span></td><td>精准控制模式（腕部锁死时）：左/右腕 j6 微调；底盘、升降台和手柄头部摇杆暂停</td></tr>
       <tr><td><span class="kbd">头部</span></td><td>头显模式跟随头显；手柄模式按住 <span class="kbd">Y</span> + 右摇杆</td></tr>
     </table>
     <h2>桌面预览</h2>
@@ -125,6 +126,8 @@ const CFG = {
   LIFT_RATE: 0.12,      // m/s, 右摇杆满推时的升降速度
   CHASSIS_VMAX: 0.30,   // m/s
   CHASSIS_WMAX: 0.7,    // rad/s
+  WRIST_RATE: 0.50,     // rad/s, 精准控制模式下摇杆满推的腕部 j6 角速度
+  WRIST_SIGN: 1,        // 摇杆右推 -> 工具 z 轴正向；方向相反改成 -1
   HEAD_PITCH_MIN: -0.06,// 弧度 (Quanta X1)
   HEAD_PITCH_MAX: 0.90,
   HEAD_YAW_MAX: 1.12,   // 弧度; X1 标称 ±1.20, 实测顶到极限时电机有异响,
@@ -187,6 +190,7 @@ const S = {
   viewerYaw: null,          // 最近一帧头显水平朝向 (弧度); 无 XR 会话时为 null
   // 控制台可调: 末端关节锁死 / 夹爪闭合位置 / 扳机阈值
   armLock: false,
+  precision: false,         // 精准控制模式（仅腕部锁死时有效）
   gripClose: 0.0,
   gripTh: 0.5,
   // 外围子系统
@@ -214,6 +218,11 @@ const S = {
     lastChassisAt: 0,
     lastLiftAt: 0,
     liftBlocked: false,              // 手柄头部模式按住 Y 时, 右摇杆归头部, 升降台锁住
+    // 精准控制模式：只在腕部锁死时启用
+    wristPending: [0, 0],            // 两次上报之间累计的腕部增量 [左, 右] rad
+    lastWristAt: 0,
+    precOn: false,                   // 上一帧是否处于精准模式
+    precGuard: false,                // 进入/退出精准模式后先等摇杆回中，防跳变
   },
   // 模式与按键
   mode: "idle",            // idle | takeover | paused
@@ -433,11 +442,13 @@ function connectWs() {
     }
     else if (m.type === "arm_cfg") {
       S.armLock = !!m.lock;
+      S.precision = !!m.precision && S.armLock;
       const gc = Number(m.grip_close);
       if (isFinite(gc)) S.gripClose = Math.max(0, Math.min(CFG.GRIP_MAX, gc));
       const gt = Number(m.grip_threshold);
       if (isFinite(gt)) S.gripTh = Math.max(0.05, Math.min(0.95, gt));
       log("末端锁死: " + (S.armLock ? "开" : "关") +
+          " | 精准控制: " + (S.precision ? "开" : "关") +
           " | 夹爪闭合 " + S.gripClose.toFixed(2) +
           " | 扳机阈值 " + Math.round(S.gripTh * 100) + "%");
     }
@@ -780,6 +791,68 @@ function sendDeltas(force) {  const now = performance.now();
 // 复位: 长按 B/Y
 function updateAux(frame, dtf) {
   const A = S.aux;
+  const li = S.inputs.left;
+  const ls = (li && li.tracked) ? li.stick : [0, 0];
+  const ri = S.inputs.right;
+  const rs = (ri && ri.tracked) ? ri.stick : [0, 0];
+  const DEAD = 0.25;
+  const dz = (v) => (Math.abs(v) < DEAD ? 0 : (v - Math.sign(v) * DEAD) / (1 - DEAD));
+  const nowAux = performance.now();
+  const precActive = !!(S.armLock && S.precision);
+  const sticksCentered = (Math.hypot(ls[0], ls[1]) < 0.20
+                          && Math.hypot(rs[0], rs[1]) < 0.20);
+
+  // ---- 精准控制模式开关 ----
+  // 进入时先把底盘速度清零（升降台是绝对目标，停发即保持）；
+  // 进入/退出时都等两个摇杆回中后才恢复当前语义，避免切模式瞬间跳一下。
+  if (precActive) {
+    if (!A.precOn) {
+      A.precOn = true;
+      A.precGuard = true;
+      A.wristPending = [0, 0];
+      if (A.chassis[0] !== 0 || A.chassis[1] !== 0) {
+        A.chassis = [0, 0];
+        wsSend({ type: "chassis", vx: 0, vy: 0, vyaw: 0 });
+      }
+    } else if (A.precGuard && sticksCentered) {
+      A.precGuard = false;
+    }
+  } else {
+    if (A.precOn) {
+      A.precOn = false;
+      A.wristPending = [0, 0];
+      A.precGuard = !sticksCentered;
+    } else if (A.precGuard && sticksCentered) {
+      A.precGuard = false;
+    }
+  }
+  const wristActive = precActive && !A.precGuard;
+
+  // ---- 腕部精准微调（左/右摇杆 X）----
+  // 只在接管态、对应握持按住、且末端姿态锁生效时发送。
+  // 桥接按工具 z 轴把增量叠加到锁定安全位；其它控制（手部平移/夹爪）不变。
+  if (!wristActive) {
+    A.wristPending = [0, 0];
+  } else {
+    const wdt = Math.min(dtf, 0.05);
+    for (const side of ["left", "right"]) {
+      const idx = side === "left" ? 0 : 1;
+      if (S.mode !== "takeover" || !S.clutch[side].on) {
+        A.wristPending[idx] = 0;
+        continue;
+      }
+      const sx = side === "left" ? ls[0] : rs[0];
+      A.wristPending[idx] += dz(sx) * CFG.WRIST_SIGN * CFG.WRIST_RATE * wdt;
+    }
+    if (nowAux - A.lastWristAt >= 33) {
+      const dl = A.wristPending[0], dr = A.wristPending[1];
+      if (Math.abs(dl) > 1e-4 || Math.abs(dr) > 1e-4) {
+        wsSend({ type: "wrist", left: +dl.toFixed(4), right: +dr.toFixed(4) });
+      }
+      A.wristPending = [0, 0];
+      A.lastWristAt = nowAux;
+    }
+  }
 
   // ---- 夹爪: 先用机器人实际位置初始化左右两只 ----
   // 否则第一次"碰过扳机"时, 指令里另一只臂的值还是 0, 会把那只夹爪一起拽过去。
@@ -826,17 +899,17 @@ function updateAux(frame, dtf) {
   }
   if (S.headMode === "stick") {
     // 手柄模式: 锁住头显; 按住 Y(左手下键) + 右摇杆控制
-    const yHeld = heldKey("left", "b");
-    const ri = S.inputs.right;
-    const rs = (ri && ri.tracked) ? ri.stick : [0, 0];
-    if (yHeld && (Math.abs(rs[0]) > 0.15 || Math.abs(rs[1]) > 0.15)) {
-      let hy = A.head[1] - rs[0] * CFG.HEAD_RATE * dtf;
-      let hp = A.head[0] + rs[1] * CFG.HEAD_RATE * dtf;
-      hy = Math.max(-CFG.HEAD_YAW_MAX, Math.min(CFG.HEAD_YAW_MAX, hy));
-      hp = Math.max(CFG.HEAD_PITCH_MIN, Math.min(CFG.HEAD_PITCH_MAX, hp));
-      if (Math.abs(hy - A.head[1]) > 0.005 || Math.abs(hp - A.head[0]) > 0.005) {
-        A.head = [hp, hy];
-        wsSend({ type: "head", pitch: +hp.toFixed(3), yaw: +hy.toFixed(3) });
+    if (!precActive && !A.precGuard) {
+      const yHeld = heldKey("left", "b");
+      if (yHeld && (Math.abs(rs[0]) > 0.15 || Math.abs(rs[1]) > 0.15)) {
+        let hy = A.head[1] - rs[0] * CFG.HEAD_RATE * dtf;
+        let hp = A.head[0] + rs[1] * CFG.HEAD_RATE * dtf;
+        hy = Math.max(-CFG.HEAD_YAW_MAX, Math.min(CFG.HEAD_YAW_MAX, hy));
+        hp = Math.max(CFG.HEAD_PITCH_MIN, Math.min(CFG.HEAD_PITCH_MAX, hp));
+        if (Math.abs(hy - A.head[1]) > 0.005 || Math.abs(hp - A.head[0]) > 0.005) {
+          A.head = [hp, hy];
+          wsSend({ type: "head", pitch: +hp.toFixed(3), yaw: +hy.toFixed(3) });
+        }
       }
     }
     // HUD 显示相对基准的量: 复位/重新接管/切模式处为 0
@@ -887,20 +960,18 @@ function updateAux(frame, dtf) {
   // ---- 底盘 (左摇杆) ----
   // 不和握持绑定: 与头部一样随时可控制。
   // 代价是"手柄放桌上时摇杆被压住"也会生效, 所以死区放大到 0.25 兜一下。
-  const li = S.inputs.left;
-  const ls = (li && li.tracked) ? li.stick : [0, 0];
-  const DEAD = 0.25;
-  const dz = (v) => (Math.abs(v) < DEAD ? 0 : (v - Math.sign(v) * DEAD) / (1 - DEAD));
-  const vx = dz(ls[1]) * CFG.CHASSIS_VMAX;
-  const vyaw = -dz(ls[0]) * CFG.CHASSIS_WMAX;
-  const moving = Math.abs(vx) > 0.005 || Math.abs(vyaw) > 0.005;
-  if (moving || A.chassis[0] !== 0 || A.chassis[1] !== 0) {
-    const now = performance.now();
-    if (now - A.lastChassisAt > 33) {          // 30Hz
-      A.lastChassisAt = now;
-      A.chassis = moving ? [vx, vyaw] : [0, 0];
-      wsSend({ type: "chassis", vx: +A.chassis[0].toFixed(3),
-               vyaw: +A.chassis[1].toFixed(3) });
+  if (!precActive && !A.precGuard) {
+    const vx = dz(ls[1]) * CFG.CHASSIS_VMAX;
+    const vyaw = -dz(ls[0]) * CFG.CHASSIS_WMAX;
+    const moving = Math.abs(vx) > 0.005 || Math.abs(vyaw) > 0.005;
+    if (moving || A.chassis[0] !== 0 || A.chassis[1] !== 0) {
+      const now = performance.now();
+      if (now - A.lastChassisAt > 33) {          // 30Hz
+        A.lastChassisAt = now;
+        A.chassis = moving ? [vx, vyaw] : [0, 0];
+        wsSend({ type: "chassis", vx: +A.chassis[0].toFixed(3),
+                 vyaw: +A.chassis[1].toFixed(3) });
+      }
     }
   }
 
@@ -912,14 +983,13 @@ function updateAux(frame, dtf) {
     const act = S.bot && S.bot.aux_actual && S.bot.aux_actual.lift;
     if (typeof act === "number") { A.lift = act; A.liftInit = true; }
   }
-  const ri = S.inputs.right;
-  const rs = (ri && ri.tracked) ? ri.stick : [0, 0];
   if (S.headMode === "stick" && heldKey("left", "b")) {
     A.liftBlocked = true;                      // Y 被头部占用
   } else if (A.liftBlocked && Math.abs(rs[1]) < 0.15) {
     A.liftBlocked = false;                     // 摇杆回中后解除
   }
-  if (A.liftInit && !A.liftBlocked && Math.abs(rs[1]) > 0.25) {
+  if (!precActive && !A.precGuard && A.liftInit && !A.liftBlocked
+      && Math.abs(rs[1]) > 0.25) {
     A.lift = Math.max(0, Math.min(CFG.LIFT_MAX, A.lift + rs[1] * CFG.LIFT_RATE * dtf));
     const now = performance.now();
     if (now - A.lastLiftAt > 80) {             // 12Hz
