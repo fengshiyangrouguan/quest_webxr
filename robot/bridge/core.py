@@ -51,7 +51,7 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
         self.head_until = 0.0
         self.lift = None                # m, None=未命令
         self.lift_dirty = False
-        self.chassis = [0.0, 0.0]       # vel_x, vel_yaw
+        self.chassis = [0.0, 0.0, 0.0]       # vel_x, vel_y, vel_yaw
         self.chassis_t = 0.0
         self.chassis_mode_set = False
         self.resetting = False
@@ -175,6 +175,9 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
                 self.dp[s] = [0.0, 0.0, 0.0]
                 self.dq[s] = [0.0, 0.0, 0.0, 1.0]
             self.last_input = 0.0
+        with self.aux_lock:
+            self.chassis = [0.0, 0.0, 0.0]
+            self.chassis_t = 0.0
         print("\n  [STOP] 急停: 保持当前位置", flush=True)
 
     # ---------- 位置模式接口 ----------

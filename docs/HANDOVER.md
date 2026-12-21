@@ -204,6 +204,15 @@ pkill -f '^python3 -u -m robot\.bridge\.main'
   末端姿态锁、夹爪闭合位置/扳机阈值、三路画面
 - **② 机器人控制**：底盘/左臂/右臂/升降台/头部 五个独立按钮；WASD + 机械臂 QE/RF/TG/YH/ZX；Shift 慢速
 - **③ 数采设置**：项目名 / 副本保存路径（用「选择…」弹窗选文件夹）/ 头部宽度 / 码率；已录制列表 + 删除
+- **④ 导航 / 地图**：地图列表/加载、OccupancyGrid 画布、建图/定位、导航点增删/记录/前往、多点路线、规划轨迹；
+  顶部「接管使能/解除接管」+ 键盘部位下拉（全工作区生效）；底盘中 `Q/E` 横移（桥接 `ChassisVelocity.vel_y`）
+- **导航后端**：`relay/nav.py` 通过 rosbridge `ws://<robot>:9090` 调用 `/application/request/*build_map`、
+  `/application/switch_localization`、`/local_nav/local_get_map_list`、`/local_nav/get_map_info`、
+  `/local_nav/record_point|record_pose_by_select|delete_map_point_with_map_name|navigation_point`、
+  `/local_nav/start_global_local`（定位开：加载 `map_name` 并开始定位；`SwitchLocalization` 只切模式，
+  建图停止后直接调它可能返回失败）、`/local_nav/save_mapping|cancel_mapping|pause|resume|stop_navigation_task`；
+  `serve.py` 订阅 `/tracked_pose`、`/local_nav/system_status`、`/navigation/status`、`/plan`、
+  `/optimal_trajectory`、`/localization_feedback_status`，转成 `nav_*` WS 消息给控制台。
 - **语音提醒**：wav 在 `voice_zh_final/`，relay 路由 `/voice/{name}`；`voice_on` / `voice_volume`
   存 settings，`/api/action voice_cfg` 广播；XR 用 Web Audio 预加载（进入 VR 点击时 resume），
   触发点见 README「语音提醒」。

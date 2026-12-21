@@ -37,8 +37,10 @@ import time
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
+import aiohttp
 
 from rosbag import OfficialBag
+from nav import NavClient, _quat_yaw
 
 HERE = Path(__file__).resolve().parent      # relay/
 ROOT = HERE.parent                          # 仓库根
@@ -781,6 +783,62 @@ async def action_handler(request: web.Request) -> web.Response:
                              "w": s["width"], "bitrate": s["bitrate"]}).encode())
         return web.json_response({"ok": True})
 
+    if action.startswith("nav_"):
+        nav = request.app["nav"]
+        try:
+            if action == "nav_maps":
+                res = await asyncio.to_thread(nav.maps)
+            elif action == "nav_map":
+                res = await asyncio.to_thread(
+                    nav.map_info, str(data.get("map") or ""))
+            elif action == "nav_points":
+                res = await asyncio.to_thread(
+                    nav.points, str(data.get("map") or ""))
+            elif action == "nav_start_map":
+                res = await asyncio.to_thread(nav.start_mapping)
+            elif action == "nav_stop_map":
+                res = await asyncio.to_thread(nav.stop_mapping)
+            elif action == "nav_save_map":
+                res = await asyncio.to_thread(
+                    nav.save_map, str(data.get("name") or ""))
+            elif action == "nav_cancel_map":
+                res = await asyncio.to_thread(nav.cancel_mapping)
+            elif action == "nav_loc":
+                mode = int(data.get("mode", 0))
+                if mode:
+                    res = await asyncio.to_thread(
+                        nav.start_global_local, str(data.get("map") or ""))
+                else:
+                    res = await asyncio.to_thread(nav.switch_localization, 0)
+            elif action == "nav_record_point":
+                res = await asyncio.to_thread(
+                    nav.record_point, data.get("type", 1),
+                    str(data.get("name") or ""))
+            elif action == "nav_record_pose":
+                res = await asyncio.to_thread(
+                    nav.record_pose, str(data.get("map") or ""),
+                    str(data.get("name") or ""),
+                    data.get("x", 0), data.get("y", 0), data.get("yaw", 0))
+            elif action == "nav_delete_point":
+                res = await asyncio.to_thread(
+                    nav.delete_point, str(data.get("map") or ""),
+                    str(data.get("name") or ""), data.get("type", 1))
+            elif action == "nav_go":
+                res = await asyncio.to_thread(
+                    nav.go, data.get("type", 1), data.get("x", 0),
+                    data.get("y", 0), data.get("yaw", 0))
+            elif action == "nav_pause":
+                res = await asyncio.to_thread(nav.pause_nav)
+            elif action == "nav_resume":
+                res = await asyncio.to_thread(nav.resume_nav)
+            elif action == "nav_stop":
+                res = await asyncio.to_thread(nav.stop_nav)
+            else:
+                res = {"ok": False, "error": "unknown nav action"}
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        return web.json_response(res)
+
     raise web.HTTPBadRequest(text="unknown action")
 
 
@@ -805,12 +863,115 @@ async def voice_handler(request: web.Request) -> web.Response:
     return web.FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
+# ---------------------------------------------------------------- 导航实时状态
+NAV_TOPICS = [
+    ("/tracked_pose", "geometry_msgs/msg/PoseStamped"),
+    ("/local_nav/system_status", "protocol/msg/LocalNavStatus"),
+    ("/navigation/status", "nav2_msgs/msg/NavigationStatus"),
+    ("/plan", "nav_msgs/msg/Path"),
+    ("/optimal_trajectory", "nav_msgs/msg/Path"),
+    ("/local_nav/algorith_module_state", "protocol/msg/ModuleState"),
+    ("/localization_feedback_status", "protocol/msg/LocalizationFeedbackStatus"),
+    ("/trajectory_rewind/status", "protocol/msg/RewindStatus"),
+]
+
+
+def _nav_message(topic: str, d: dict):
+    if topic == "/tracked_pose":
+        p = (d.get("pose") or {}).get("position") or {}
+        q = (d.get("pose") or {}).get("orientation") or {}
+        return {"type": "nav_pose", "x": float(p.get("x", 0.0)),
+                "y": float(p.get("y", 0.0)), "yaw": _quat_yaw(q)}
+    if topic == "/local_nav/system_status":
+        return {"type": "nav_sys", "code": d.get("status_code"),
+                "text": d.get("status_string", "")}
+    if topic == "/navigation/status":
+        return {"type": "nav_nav2", "status": d.get("status"),
+                "feedback": d.get("feedback"), "message": d.get("message", "")}
+    if topic in ("/plan", "/optimal_trajectory"):
+        poses = []
+        for ps in (d.get("poses") or []):
+            p = ((ps.get("pose") or {}).get("position") or {})
+            poses.append([round(float(p.get("x", 0.0)), 3),
+                          round(float(p.get("y", 0.0)), 3)])
+        return {"type": "nav_plan" if topic == "/plan" else "nav_local_plan",
+                "poses": poses}
+    if topic == "/local_nav/algorith_module_state":
+        return {"type": "nav_modules",
+                "localization": d.get("localization_module_state"),
+                "navigation": d.get("navigation_module_state"),
+                "perception": d.get("perception_module_state")}
+    if topic == "/localization_feedback_status":
+        return {"type": "nav_loc", "mode": d.get("localization_mode"),
+                "status": d.get("status")}
+    if topic == "/trajectory_rewind/status":
+        return {"type": "nav_rewind", "state": d.get("state"),
+                "rewound": d.get("rewound_seconds"),
+                "available": d.get("available_seconds"),
+                "fault": d.get("fault_code")}
+    return None
+
+
+async def nav_subscriber(app: web.Application) -> None:
+    """订阅导航相关 ROS2 话题并转发给页面 (rosbridge :9090)。"""
+    url = "ws://%s:9090" % app.get("nav_host", "127.0.0.1")
+    last: dict = {}
+    while True:
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.ws_connect(url, heartbeat=20) as ws:
+                    for topic, mtype in NAV_TOPICS:
+                        try:
+                            await ws.send_json({"op": "subscribe",
+                                                "id": "nav:" + topic,
+                                                "topic": topic,
+                                                "type": mtype})
+                        except Exception:
+                            pass
+                    async for msg in ws:
+                        if msg.type != WSMsgType.TEXT:
+                            continue
+                        try:
+                            m = json.loads(msg.data)
+                        except Exception:
+                            continue
+                        if m.get("op") != "publish":
+                            continue
+                        topic, d = m.get("topic"), m.get("msg") or {}
+                        now = time.time()
+                        gap = (0.05 if topic == "/tracked_pose"
+                               else 0.2 if topic in ("/plan", "/optimal_trajectory")
+                               else 0.0)
+                        if gap and now - last.get(topic, 0.0) < gap:
+                            continue
+                        last[topic] = now
+                        try:
+                            payload = _nav_message(topic, d)
+                        except Exception:
+                            payload = None
+                        if not payload:
+                            continue
+                        try:
+                            await app["forwarder"].broadcast(json.dumps(payload))
+                        except Exception:
+                            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print("[nav] subscriber: %s %s" % (type(exc).__name__, str(exc)[:120]),
+                  flush=True)
+        await asyncio.sleep(2.0)
+
+
 def create_app(tcp_target: str) -> web.Application:
     app = web.Application()
     app["forwarder"] = TcpForwarder(tcp_target)
     app["recorder"] = Recorder()
     host = (tcp_target.partition(":")[0] or "127.0.0.1")
     app["bag"] = OfficialBag(host)
+    app["nav"] = NavClient(host)
+    app["nav_host"] = host
+    app["nav_task"] = None
     app["rec_lock"] = asyncio.Lock()
     app["rec_session"] = None
     app["xr_mode"] = "idle"
@@ -835,8 +996,17 @@ def create_app(tcp_target: str) -> web.Application:
 
     async def _startup(_app: web.Application) -> None:
         _app["forwarder"].start()
+        _app["nav_task"] = asyncio.create_task(nav_subscriber(_app),
+                                               name="nav-subscriber")
 
     async def _cleanup(_app: web.Application) -> None:
+        task = _app.get("nav_task")
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
         await _app["forwarder"].stop()
 
     app.on_startup.append(_startup)

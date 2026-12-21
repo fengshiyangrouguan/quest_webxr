@@ -146,7 +146,7 @@ python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip <PC
 * *无头显桌面调试*：在 PC 浏览器打开 `/xr` 并点击 **「桌面预览」**，可通过 `W/S/A/D/R/F` 模拟虚拟手部输入。
 
 
-* **PC 控制台**：浏览器访问 `https://<PC_IP>:8080/console`，可在 **「状态 / 数采」**、**「机器人控制」** 与 **「数采设置」** 三个工作区之间切换。页面 1 还提供：**末端姿态锁**（锁定时工具世界朝向固定为「锁定安全位」的朝向，只有平移有效；只能在未激活态切换）、**夹爪闭合位置**（0~1.5，闭合时夹到这个值而不是完全闭合）、**扳机阈值**（按过阈值=闭合，低于阈值−6%=张开，带回差防抖）。
+* **PC 控制台**：浏览器访问 `https://<PC_IP>:8080/console`，可在 **「状态 / 数采」**、**「机器人控制」**、**「数采设置」** 与 **「导航 / 地图」** 四个工作区之间切换。页面 1 还提供：**末端姿态锁**（锁定时工具世界朝向固定为「锁定安全位」的朝向，只有平移有效；只能在未激活态切换）、**夹爪闭合位置**（0~1.5，闭合时夹到这个值而不是完全闭合）、**扳机阈值**（按过阈值=闭合，低于阈值−6%=张开，带回差防抖）。
 
 ---
 
@@ -183,14 +183,31 @@ python relay/serve.py --port 8080 --tcp-target 192.168.127.10:9200 --cert-ip <PC
 
 ### 2. PC 控制台键盘控制
 
-在控制台左侧切换到 **「机器人控制」**，点击选中对应部位并保持页面聚焦（按住 `Shift` 可切换为 `0.35×` 慢速模式）：
+控制台顶部有 **键盘控制部位** 下拉框和 **接管使能 / 解除接管** 按钮。先点「接管使能」，键盘才会下发指令；接管后可以在**任意工作区**（包括「导航 / 地图」页）使用键盘，适合边看地图边控车。解除接管、急停、WS 断开都会自动松开机械臂并把底盘零速。按住 `Shift` 为 `0.35×` 慢速。
 
 | 控制部位 | 按键映射 |
 | --- | --- |
-| **底盘** | `W`/`S` 前进/后退，`A`/`D` 左转/右转 |
+| **底盘** | `W`/`S` 前进/后退，`A`/`D` 左转/右转，`Q`/`E` 左移/右移（横移） |
 | **升降台** | `W`/`S` 上升/下降 |
 | **头部** | `W`/`S` 抬头/低头，`A`/`D` 左转/右转 |
 | **左臂 / 右臂** | `W`/`S` 前后（X），`A`/`D` 左右（Y），`Q`/`E` 上下（Z），`R`/`F` 俯仰（Rx），`T`/`G` 偏航（Ry），`Y`/`H` 翻滚（Rz），`Z`/`X` 夹爪开/合 |
+
+> 横移依赖底盘本身支持 `vel_y`；若底盘为非全向底盘，SDK 可能忽略该分量。接管使能之前按键无效。
+
+---
+
+## 导航 / 地图（控制台第④栏）
+
+当前机器人（`192.168.127.10`）的 X2Robot 本地导航走 **rosbridge `ws://<robot>:9090`**，relay 直接调用，不需要改机器人桥接：
+
+- **建图 / 定位**：`/application/request/start_build_map`、`/application/request/stop_build_map`、`/local_nav/save_mapping`、`/local_nav/cancel_mapping`、`/local_nav/local_get_map_list`、`/local_nav/get_map_info`（OccupancyGrid）；**定位开**用 `/local_nav/start_global_local`（`map_name`，加载该地图并开始定位），**定位关**用 `/application/switch_localization`（`mode=0`）。
+- **导航点**：`/local_nav/get_patrol_point_by_map_name`、`/local_nav/record_point`（当前位姿）、`/local_nav/record_pose_by_select`（地图选点）、`/local_nav/delete_map_point_with_map_name`、`/local_nav/navigation_point`。
+- **导航任务**：`/local_nav/pause_navigation_task`、`resume_navigation_task`、`stop_navigation_task`。
+- **实时状态**：relay 订阅 `/tracked_pose`、`/local_nav/system_status`、`/navigation/status`、`/plan`、`/optimal_trajectory`、`/localization_feedback_status`，通过 WebSocket 转发给控制台。
+
+页面提供：地图列表/刷新/加载；**地图画布**（OccupancyGrid 栅格、机器人位姿、导航点、路线、规划轨迹 `/plan` 蓝色、局部轨迹 `/optimal_trajectory` 橙色）；开始/停止/保存/取消建图、定位开关；记录当前点或点击地图＋名称/朝向记录点；导航点前往/加入路线/删除；多点路线依次导航（到达距离 < 0.18 m 自动切下一个，单点 90 s 超时）、暂停/继续/停止。键盘控车需先在顶部点「接管使能」并选「底盘」。
+
+> **建图结束后机器人定位会停**（没有 `/tracked_pose`，也就没法记录当前点）。保存地图时控制台会自动加载新图并调用 `start_global_local` 定位；手动时先选地图→「加载地图」→点「定位 开」（带地图名）。`record_point` 保存到机器人的**当前活动地图**，所以控制台里也要加载同一张图。
 
 ---
 
@@ -236,7 +253,8 @@ quest_webxr/
 │   ├── xr.html             # Quest WebXR 遥操作与 HUD 前端（单文件免构建）
 │   └── console.html        # PC 后台监控、键盘控制与数采管理界面
 ├── relay/
-│   ├── serve.py            # PC 中继服务（HTTPS / WSS / TCP 转发）
+│   ├── serve.py            # PC 中继服务（HTTPS / WSS / TCP 转发 + 导航 API）
+│   ├── nav.py              # 机器人本地导航 rosbridge 客户端
 │   └── rosbag.py           # 机器人端录包控制与 SFTP 同步模块
 ├── robot/
 │   ├── bridge/             # 机器人端 500Hz 伺服桥接与多路视频推流

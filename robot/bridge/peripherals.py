@@ -154,7 +154,7 @@ class AuxMixin:
                 t = self.chassis_t
                 resetting = self.resetting
             live = (time.perf_counter() - t) < CHASSIS_TIMEOUT
-            vx, vyaw = (ch if live else (0.0, 0.0))
+            vx, vy, vyaw = (ch if live else (0.0, 0.0, 0.0))
             if not resetting and (live or active):
                 try:
                     if live and not self.chassis_mode_set:
@@ -162,7 +162,7 @@ class AuxMixin:
                             ChassisControlModeParam(mode=ChassisControlMode.VELOCITY))
                         self.chassis_mode_set = True
                     self.r.chassis.set_velocity(ChassisVelocity(
-                        vel_x=vx, vel_y=0.0, vel_yaw=vyaw))
+                        vel_x=vx, vel_y=vy, vel_yaw=vyaw))
                     active = live
                 except Exception as exc:
                     self.chassis_err = getattr(self, "chassis_err", 0) + 1
@@ -204,9 +204,10 @@ class AuxMixin:
             self.lift = max(0.0, min(LIFT_MAX, float(pos)))
             self.lift_dirty = True
 
-    def set_chassis(self, vx, vyaw):
+    def set_chassis(self, vx, vy=0.0, vyaw=0.0):
         vx = max(-CHASSIS_VMAX, min(CHASSIS_VMAX, float(vx)))
+        vy = max(-CHASSIS_VMAX, min(CHASSIS_VMAX, float(vy)))
         vyaw = max(-CHASSIS_WMAX, min(CHASSIS_WMAX, float(vyaw)))
         with self.aux_lock:
-            self.chassis = [vx, vyaw]
+            self.chassis = [vx, vy, vyaw]
             self.chassis_t = time.perf_counter()

@@ -127,7 +127,8 @@ def tcp_source(bridge: Bridge, port, cam_on=True):
                         bridge.set_lift(msg.get("pos", 0.0))
                         continue
                     if mtype == "chassis":
-                        bridge.set_chassis(msg.get("vx", 0.0), msg.get("vyaw", 0.0))
+                        bridge.set_chassis(msg.get("vx", 0.0), msg.get("vy", 0.0),
+                                           msg.get("vyaw", 0.0))
                         continue
                     if mtype == "reset":
                         bridge.request_reset()        # reset = 回 zero

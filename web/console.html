@@ -89,6 +89,7 @@
     <button class="nav active" data-tab="status">① 状态 / 数采</button>
     <button class="nav" data-tab="control">② 机器人控制</button>
     <button class="nav" data-tab="data">③ 数采设置</button>
+    <button class="nav" data-tab="nav">④ 导航 / 地图</button>
     <div class="side-foot">
       <div id="ws-state"><span class="dot bad"></span>WS 未连接</div>
       <div style="margin-top:8px"><a href="/xr" target="_blank" style="color:var(--accent)">打开 VR 页面 →</a></div>
@@ -101,6 +102,16 @@
       <div class="pill">机器人 <b id="p-tcp">--</b></div>
       <div class="pill">伺服 <b id="p-servo">--</b></div>
       <div class="pill">数采 <b id="p-rec">--</b></div>
+      <div class="pill">键盘
+        <select id="top-part" style="background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:2px 4px">
+          <option value="chassis">底盘</option>
+          <option value="left">左臂</option>
+          <option value="right">右臂</option>
+          <option value="lift">升降台</option>
+          <option value="head">头部</option>
+        </select>
+      </div>
+      <button id="btn-takeover" class="btn">接管使能</button>
       <div class="pill"><b id="p-clock">--</b></div>
     </div>
 
@@ -225,6 +236,66 @@
         </div>
       </div>
     </section>
+
+    <!-- ================= 工作区 4: 导航 / 地图 ================= -->
+    <section id="tab-nav" class="tab">
+      <div class="bar">
+        <span class="mode">地图：</span>
+        <select id="nav-map-select" style="min-width:200px"></select>
+        <button id="btn-nav-refresh" class="btn">刷新列表</button>
+        <button id="btn-nav-load" class="btn">加载地图</button>
+        <span id="nav-map-state" class="hint" style="margin:0"></span>
+      </div>
+      <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-start">
+        <div style="flex:1; min-width:480px">
+          <canvas id="nav-map" width="800" height="800"
+            style="width:100%; max-width:760px; background:#0b0f14; border:1px solid var(--line); border-radius:8px; cursor:crosshair"></canvas>
+          <div id="nav-map-hint" class="hint">点击地图可选取位置，然后“记录点击点”。</div>
+        </div>
+        <div style="width:380px; max-width:100%; display:flex; flex-direction:column; gap:10px">
+          <div class="card">
+            <h3>建图 / 定位</h3>
+            <div class="bar" style="margin:6px 0">
+              <button id="btn-map-start" class="btn">开始建图</button>
+              <button id="btn-map-stop" class="btn">停止建图</button>
+            </div>
+            <label class="f">保存地图名<input id="nav-save-name" placeholder="例如 demo_room"></label>
+            <div class="bar" style="margin:6px 0">
+              <button id="btn-map-save" class="btn">保存地图</button>
+              <button id="btn-map-cancel" class="btn">取消建图</button>
+            </div>
+            <div class="bar" style="margin:6px 0">
+              <button id="btn-loc-toggle" class="btn">定位 开 / 关</button>
+              <span id="nav-loc-state" class="hint" style="margin:0"></span>
+            </div>
+            <div id="nav-sys" class="hint"></div>
+          </div>
+          <div class="card">
+            <h3>导航点</h3>
+            <label class="f">新点名称<input id="nav-point-name" placeholder="记录当前点 / 点击地图后记录"></label>
+            <label class="f">点击点朝向（度）<input id="nav-point-yaw" type="number" value="0" step="5"></label>
+            <div class="bar" style="margin:6px 0">
+              <button id="btn-point-record" class="btn">记录当前点</button>
+              <button id="btn-point-record-click" class="btn">记录点击点</button>
+            </div>
+            <div class="hint">「记录当前点」保存到机器人当前活动地图；请先在上方加载同一张地图，否则列表看不到新点。</div>
+            <div id="nav-points"></div>
+          </div>
+          <div class="card">
+            <h3>多点路线测试</h3>
+            <div class="bar" style="margin:6px 0">
+              <button id="btn-route-start" class="btn">开始路线</button>
+              <button id="btn-route-stop" class="btn danger">停止</button>
+              <button id="btn-route-pause" class="btn">暂停</button>
+              <button id="btn-route-resume" class="btn">继续</button>
+              <button id="btn-route-clear" class="btn">清空</button>
+            </div>
+            <div id="nav-route"></div>
+            <div id="nav-route-state" class="hint"></div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -238,10 +309,14 @@ const S = {
   settings: {}, headMode: "headset",
   rec: { on: false, frames: 0, dir: null, saving: false },
   cams: { left: { n: 0, t: 0, fps: 0 }, head: { n: 0, t: 0, fps: 0 }, right: { n: 0, t: 0, fps: 0 } },
-  part: "chassis", armSide: "left",
+  part: "chassis", armSide: "left", takeover: false,
   keys: new Set(),
   arm: { on: false, side: "left", dp: [0, 0, 0], dq: [0, 0, 0, 1] },
-  lift: null, head: [0, 0], chassis: [0, 0],
+  lift: null, head: [0, 0], chassis: [0, 0, 0],
+  nav: { maps: [], mapName: "", map: null, mapCanvas: null, points: [], route: [],
+         pose: null, plan: [], localPlan: [], click: null, sys: null, nav2: null,
+         loc: null, modules: null, dirty: true, running: false, paused: false,
+         routeIndex: 0, routeDeadline: 0, routeNote: "" },
   armCfg: { lock: false, grip_close: 0.0, grip_threshold: 0.5 },
   xrMode: "idle",
   lastChassis: 0, lastLift: 0, lastHead: 0,
@@ -290,6 +365,8 @@ function connect() {
   };
   ws.onclose = () => {
     S.wsOk = false;
+    S.keys.clear();
+    if (S.takeover) setTakeover(false);
     $("ws-state").innerHTML = '<span class="dot bad"></span>WS 断开，重连中';
     setTimeout(connect, 1000);
   };
@@ -311,7 +388,32 @@ function connect() {
       S.xrMode = m.mode || "idle";
       renderArmLockGate();
     }
-    else if (m.type === "release_all") { releaseArm(); flash("急停/回位：已释放控制"); }
+    else if (m.type === "nav_pose") {
+      S.nav.pose = m; S.nav.dirty = true;
+    }
+    else if (m.type === "nav_plan") {
+      S.nav.plan = m.poses || []; S.nav.dirty = true;
+    }
+    else if (m.type === "nav_local_plan") {
+      S.nav.localPlan = m.poses || []; S.nav.dirty = true;
+    }
+    else if (m.type === "nav_sys") {
+      S.nav.sys = m; renderNavStatus();
+    }
+    else if (m.type === "nav_loc") {
+      S.nav.loc = m; renderNavStatus();
+    }
+    else if (m.type === "nav_modules") {
+      S.nav.modules = m; renderNavStatus();
+    }
+    else if (m.type === "nav_nav2") {
+      S.nav.nav2 = m;
+    }
+    else if (m.type === "release_all") {
+      S.keys.clear(); stopChassis();
+      if (S.takeover) setTakeover(false);
+      releaseArm(); flash("急停/回位：已释放控制");
+    }
     else if (m.type === "rec_state") {
       if (m.on) {
         S.rec = { on: true, frames: m.frames || 0, dir: m.dir || null, saving: false };
@@ -468,7 +570,7 @@ function renderStatus() {
     + kv("夹爪", aux.grip ? ("L " + aux.grip.left + "  R " + aux.grip.right) : "--")
     + kv("升降", act.lift !== undefined ? act.lift + " m" : (aux.lift !== undefined ? aux.lift : "--"))
     + kv("头部", aux.head ? ("pitch " + aux.head[0] + "  yaw " + aux.head[1]) : "--")
-    + kv("底盘", aux.chassis ? ("v " + aux.chassis[0] + "  ω " + aux.chassis[1]) : "--")
+    + kv("底盘", aux.chassis ? ("vx " + aux.chassis[0] + "  vy " + aux.chassis[1] + "  ω " + aux.chassis[2]) : "--")
     + kv("复位中", aux.resetting ? "是" : "否");
 
   const fail = (S.stats && S.stats.fail) || 0;
@@ -617,10 +719,306 @@ async function loadRecordings() {
   });
 }
 
+// ---------------------------------------------------------------- 导航 / 地图
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function navSetState(t) { $("nav-map-state").textContent = t || ""; }
+async function navLoadMaps() {
+  const r = await post({ action: "nav_maps" });
+  if (!r || !r.ok) {
+    navSetState("获取地图列表失败: " + ((r && (r.error || r.message)) || ""));
+    return;
+  }
+  S.nav.maps = r.map_list || [];
+  const sel = $("nav-map-select");
+  sel.innerHTML = S.nav.maps.map((n) =>
+    '<option value="' + esc(n) + '">' + esc(n) + "</option>").join("");
+  if (S.nav.mapName && S.nav.maps.indexOf(S.nav.mapName) >= 0) sel.value = S.nav.mapName;
+  navSetState("地图 " + S.nav.maps.length + " 个");
+}
+function navBuildMapImage(m) {
+  const bin = atob(m.data_b64 || "");
+  const w = m.width, h = m.height;
+  const cv = document.createElement("canvas");
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext("2d");
+  const img = ctx.createImageData(w, h);
+  const n = Math.min(w * h, bin.length);
+  for (let i = 0; i < n; i++) {
+    const v = bin.charCodeAt(i) & 0xff;
+    const y = Math.floor(i / w), x = i % w;
+    const j = ((h - 1 - y) * w + x) * 4;
+    let c;
+    if (v === 255) c = [58, 62, 70];
+    else if (v >= 50) c = [18, 20, 24];
+    else c = [226, 229, 234];
+    img.data[j] = c[0]; img.data[j + 1] = c[1]; img.data[j + 2] = c[2]; img.data[j + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+async function navLoadPoints() {
+  if (!S.nav.mapName) return;
+  const r = await post({ action: "nav_points", map: S.nav.mapName });
+  if (r && r.ok) S.nav.points = r.points || [];
+  S.nav.dirty = true;
+  renderNavPoints();
+}
+async function navLoadMap(name) {
+  if (!name) return;
+  navSetState("加载 " + name + " ...");
+  const r = await post({ action: "nav_map", map: name });
+  if (!r || !r.ok || !r.map) {
+    navSetState("加载失败: " + ((r && (r.error || r.message)) || ""));
+    return;
+  }
+  S.nav.mapName = name;
+  S.nav.map = r.map;
+  S.nav.route = [];
+  S.nav.pose = null; S.nav.plan = []; S.nav.localPlan = []; S.nav.click = null;
+  S.nav.mapCanvas = navBuildMapImage(r.map);
+  await navLoadPoints();
+  renderNavRoute();
+  S.nav.dirty = true;
+  $("nav-save-name").value = name;
+  navSetState("已加载 " + name + " (" + r.map.width + "x" + r.map.height + ", " + r.map.resolution + " m)");
+  drawNav();
+}
+function navLayout() {
+  const m = S.nav.map, cv = $("nav-map");
+  if (!m || !cv || !m.width || !m.height) return null;
+  const pad = 24;
+  const scale = Math.min((cv.width - 2 * pad) / m.width, (cv.height - 2 * pad) / m.height);
+  return { scale, ox: (cv.width - m.width * scale) / 2, oy: (cv.height - m.height * scale) / 2 };
+}
+function navToPx(L, x, y) {
+  const m = S.nav.map;
+  const ix = (x - m.origin.x) / m.resolution;
+  const iy = (y - m.origin.y) / m.resolution;
+  return [L.ox + ix * L.scale, L.oy + (m.height - 1 - iy) * L.scale];
+}
+function navToWorld(L, cx, cy) {
+  const m = S.nav.map;
+  const ix = (cx - L.ox) / L.scale;
+  const iy = m.height - 1 - (cy - L.oy) / L.scale;
+  return [m.origin.x + ix * m.resolution, m.origin.y + iy * m.resolution];
+}
+function drawNav() {
+  S.nav.dirty = false;
+  const cv = $("nav-map");
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#0b0f14";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  const m = S.nav.map;
+  if (!m) {
+    ctx.fillStyle = "#889"; ctx.font = "16px sans-serif";
+    ctx.fillText("还没有加载地图", 30, 40);
+    return;
+  }
+  const L = navLayout();
+  if (S.nav.mapCanvas) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(S.nav.mapCanvas, L.ox, L.oy, m.width * L.scale, m.height * L.scale);
+  }
+  const path = (pts, color, lw) => {
+    if (!Array.isArray(pts) || pts.length < 2) return;
+    ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.beginPath();
+    pts.forEach((p, i) => {
+      const [px, py] = navToPx(L, p[0], p[1]);
+      if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    });
+    ctx.stroke();
+  };
+  path(S.nav.localPlan, "#ff9d2f", 2);
+  path(S.nav.plan, "#2f8cff", 3);
+  S.nav.route.forEach((pt, i) => {
+    const p = pt.pose || {};
+    const [px, py] = navToPx(L, p.x, p.y);
+    ctx.fillStyle = "#ffb020";
+    ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#111"; ctx.font = "bold 11px sans-serif";
+    ctx.fillText(String(i + 1), px - 3, py + 4);
+  });
+  S.nav.points.forEach((pt, i) => {
+    const p = pt.pose || {};
+    const [px, py] = navToPx(L, p.x, p.y);
+    ctx.fillStyle = pt.type === 2 ? "#ffd54f" : "#38d17a";
+    ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#0b0f14"; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = "#cfe6ff"; ctx.font = "12px sans-serif";
+    ctx.fillText(pt.name || ("点" + (i + 1)), px + 8, py + 4);
+  });
+  if (S.nav.click) {
+    const [px, py] = navToPx(L, S.nav.click.x, S.nav.click.y);
+    ctx.strokeStyle = "#ff6b6b"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px - 7, py); ctx.lineTo(px + 7, py);
+    ctx.moveTo(px, py - 7); ctx.lineTo(px, py + 7); ctx.stroke();
+  }
+  if (S.nav.pose) {
+    const [px, py] = navToPx(L, S.nav.pose.x, S.nav.pose.y);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-(S.nav.pose.yaw || 0));
+    ctx.fillStyle = "#ff3b30";
+    ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-8, -8); ctx.lineTo(-8, 8); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = "#889"; ctx.font = "12px sans-serif"; ctx.textAlign = "left";
+  ctx.fillText("蓝: 规划轨迹  橙: 局部轨迹  绿/黄: 导航点  红: 机器人", 12, 18);
+}
+function renderNavPoints() {
+  const el = $("nav-points");
+  if (!S.nav.points.length) { el.innerHTML = '<div class="empty">暂无导航点</div>'; return; }
+  el.innerHTML = S.nav.points.map((pt, i) => {
+    const p = pt.pose || {};
+    const yaw = p.yaw == null ? 0 : (p.yaw * 180 / Math.PI);
+    return '<div style="display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding:5px 0">'
+      + '<span style="flex:1;font-size:13px">' + esc(pt.name || ("点" + (i + 1)))
+      + ' <span class="hint">(' + Number(p.x || 0).toFixed(2) + ", " + Number(p.y || 0).toFixed(2)
+      + ", " + yaw.toFixed(0) + '°)</span></span>'
+      + '<button class="btn" data-nav-go="' + i + '">前往</button>'
+      + '<button class="btn" data-nav-add="' + i + '">加入路线</button>'
+      + '<button class="btn" data-nav-del="' + i + '">删除</button></div>';
+  }).join("");
+  el.querySelectorAll("[data-nav-go]").forEach((b) => {
+    b.onclick = () => navGoPoint(S.nav.points[+b.dataset.navGo]);
+  });
+  el.querySelectorAll("[data-nav-add]").forEach((b) => {
+    b.onclick = () => {
+      const pt = S.nav.points[+b.dataset.navAdd];
+      if (!pt) return;
+      S.nav.route.push({ name: pt.name, type: pt.type, pose: pt.pose });
+      renderNavRoute(); S.nav.dirty = true;
+    };
+  });
+  el.querySelectorAll("[data-nav-del]").forEach((b) => {
+    b.onclick = async () => {
+      const pt = S.nav.points[+b.dataset.navDel];
+      if (!pt || !S.nav.mapName) return;
+      if (!confirm("删除导航点 " + (pt.name || "") + " ?")) return;
+      const r = await post({ action: "nav_delete_point", map: S.nav.mapName,
+                             name: pt.name, type: pt.type || 1 });
+      if (!r || !r.ok) navSetState("删除失败: " + ((r && (r.error || r.message)) || ""));
+      await navLoadPoints();
+    };
+  });
+}
+function renderNavRoute() {
+  const el = $("nav-route");
+  if (!S.nav.route.length) { el.innerHTML = '<div class="empty">还没有加入路线点</div>'; return; }
+  el.innerHTML = S.nav.route.map((pt, i) =>
+    '<div style="display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding:4px 0">'
+    + '<span style="flex:1;font-size:13px">' + (i + 1) + ". " + esc(pt.name || ("点" + (i + 1))) + "</span>"
+    + '<button class="btn" data-route-del="' + i + '">移除</button></div>'
+  ).join("");
+  el.querySelectorAll("[data-route-del]").forEach((b) => {
+    b.onclick = () => { S.nav.route.splice(+b.dataset.routeDel, 1); renderNavRoute(); drawNav(); };
+  });
+}
+async function navGoPoint(pt) {
+  if (!pt) return false;
+  const p = pt.pose || {};
+  const r = await post({ action: "nav_go", type: pt.type || 1,
+                         x: p.x || 0, y: p.y || 0, yaw: p.yaw || 0 });
+  if (!r || !r.ok) {
+    $("nav-route-state").textContent = "导航请求失败: " + ((r && (r.error || r.message)) || "");
+    return false;
+  }
+  $("nav-route-state").textContent = "导航任务已下发: " + (pt.name || "");
+  return true;
+}
+async function startNavRoute() {
+  if (!S.nav.route.length) { $("nav-route-state").textContent = "请先把导航点加入路线"; return; }
+  if (!S.nav.mapName) { $("nav-route-state").textContent = "请先加载地图"; return; }
+  S.nav.running = true; S.nav.paused = false; S.nav.routeIndex = 0;
+  S.nav.routeDeadline = performance.now() + 90000;
+  $("nav-route-state").textContent = "路线开始，前往第 1 个点...";
+  if (!(await navGoPoint(S.nav.route[0]))) S.nav.running = false;
+}
+async function stopNavRoute() {
+  S.nav.running = false; S.nav.paused = false;
+  await post({ action: "nav_stop" });
+  $("nav-route-state").textContent = "路线已停止";
+}
+async function pauseNavRoute() {
+  if (!S.nav.running) return;
+  S.nav.paused = true;
+  await post({ action: "nav_pause" });
+  $("nav-route-state").textContent = "路线已暂停";
+}
+async function resumeNavRoute() {
+  if (!S.nav.running) return;
+  S.nav.paused = false;
+  S.nav.routeDeadline = performance.now() + 90000;
+  await post({ action: "nav_resume" });
+  $("nav-route-state").textContent = "路线继续";
+}
+function navTick() {
+  if (!S.nav.running || S.nav.paused) return;
+  const pt = S.nav.route[S.nav.routeIndex];
+  if (!pt) { S.nav.running = false; return; }
+  if (performance.now() > S.nav.routeDeadline) {
+    S.nav.running = false;
+    $("nav-route-state").textContent = "第 " + (S.nav.routeIndex + 1) + " 个点超时，路线停止";
+    post({ action: "nav_stop" });
+    return;
+  }
+  const pose = S.nav.pose, p = pt.pose || {};
+  if (!pose) return;
+  const d = Math.hypot((pose.x || 0) - (p.x || 0), (pose.y || 0) - (p.y || 0));
+  if (d < 0.18) {
+    S.nav.routeIndex += 1;
+    if (S.nav.routeIndex >= S.nav.route.length) {
+      S.nav.running = false;
+      $("nav-route-state").textContent = "路线完成";
+    } else {
+      S.nav.routeDeadline = performance.now() + 90000;
+      $("nav-route-state").textContent = "前往第 " + (S.nav.routeIndex + 1) + " 个点...";
+      navGoPoint(S.nav.route[S.nav.routeIndex]);
+    }
+  }
+}
+function renderNavStatus() {
+  const n = S.nav;
+  $("nav-sys").textContent = n.sys
+    ? ("导航状态 " + (n.sys.code != null ? n.sys.code : "") + " " + (n.sys.text || ""))
+    : "导航状态 --";
+  const lm = n.loc ? n.loc.mode : (n.modules ? n.modules.localization : null);
+  const names = { 0: "离线", 1: "空闲", 2: "建图中", 3: "定位中", 4: "重定位" };
+  $("nav-loc-state").textContent = (lm == null) ? "" : (names[lm] || ("模式 " + lm));
+}
+async function toggleLocalization() {
+  const lm = S.nav.loc ? S.nav.loc.mode : (S.nav.modules ? S.nav.modules.localization : null);
+  const active = (lm === 3 || lm === 4);
+  if (!active) {
+    if (!S.nav.mapName) { navSetState("请先加载地图"); return; }
+    const r = await post({ action: "nav_loc", mode: 1, map: S.nav.mapName });
+    navSetState((r && r.ok) ? ("已开始定位 " + S.nav.mapName)
+                            : "定位失败: " + ((r && (r.error || r.message)) || ""));
+  } else {
+    const r = await post({ action: "nav_loc", mode: 0 });
+    navSetState((r && r.ok) ? "已停止定位"
+                            : "停止定位失败: " + ((r && (r.error || r.message)) || ""));
+  }
+}
+async function loadNav() {
+  if (!S.nav.maps.length) await navLoadMaps();
+  if (!S.nav.map && S.nav.maps.length) {
+    const sel = $("nav-map-select");
+    await navLoadMap(sel.value || S.nav.maps[0]);
+  }
+  drawNav();
+}
+
 // ---------------------------------------------------------------- 键盘控制
 const HELP = {
   chassis: '<b>底盘</b><table>'
     + '<tr><td>前进 / 后退</td><td><kbd>W</kbd> <kbd>S</kbd></td></tr>'
+    + '<tr><td>左移 / 右移</td><td><kbd>Q</kbd> <kbd>E</kbd></td></tr>'
     + '<tr><td>左转 / 右转</td><td><kbd>A</kbd> <kbd>D</kbd></td></tr></table>',
   lift: '<b>升降台</b><table>'
     + '<tr><td>上升 / 下降</td><td><kbd>W</kbd> <kbd>S</kbd></td></tr></table>',
@@ -641,6 +1039,33 @@ function armHelp(name) {
     + '<tr><td>夹爪</td><td><kbd>Z</kbd> 开 · <kbd>X</kbd> 合</td></tr></table>';
 }
 function renderHelp() { $("keys-help").innerHTML = HELP[S.part] || ""; }
+function stopChassis() {
+  S.chassis = [0, 0, 0];
+  if (S.wsOk) wsSend({ type: "chassis", vx: 0, vy: 0, vyaw: 0 });
+}
+function setPart(part) {
+  if (["chassis", "left", "right", "lift", "head"].indexOf(part) < 0) return;
+  if (S.part !== part) { releaseArm(); stopChassis(); }
+  S.part = part;
+  document.querySelectorAll(".part-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.part === part));
+  const ts = $("top-part");
+  if (ts) ts.value = part;
+  renderHelp();
+}
+function setTakeover(on) {
+  S.takeover = !!on;
+  const b = $("btn-takeover");
+  if (b) {
+    b.textContent = S.takeover ? "解除接管" : "接管使能";
+    b.classList.toggle("off", S.takeover);
+  }
+  if (!S.takeover) {
+    S.keys.clear();
+    releaseArm();
+    stopChassis();
+  }
+}
 function releaseArm() {
   if (S.arm.on) { wsSend({ type: "release", side: S.arm.side }); }
   S.arm.on = false; S.arm.dp = [0, 0, 0]; S.arm.dq = [0, 0, 0, 1];
@@ -649,6 +1074,11 @@ function flash(t) { $("save-note").textContent = t || ""; }
 
 function controlTick() {
   if (!S.wsOk) return;
+  if (!S.takeover) {
+    if (S.arm.on) releaseArm();
+    if (S.chassis[0] || S.chassis[1] || S.chassis[2]) stopChassis();
+    return;
+  }
   const k = S.keys;
   const has = (...ks) => ks.some((x) => k.has(x));
   const now = performance.now();
@@ -656,17 +1086,20 @@ function controlTick() {
 
   if (S.part === "chassis") {
     const vx = (k.has("w") ? 1 : 0) - (k.has("s") ? 1 : 0);
+    const vy = (k.has("q") ? 1 : 0) - (k.has("e") ? 1 : 0);
     const wz = (k.has("a") ? 1 : 0) - (k.has("d") ? 1 : 0);
     const v = vx * 0.30 * (slow ? 0.35 : 1);
+    const vyv = vy * 0.30 * (slow ? 0.35 : 1);
     const w = wz * 0.7 * (slow ? 0.35 : 1);
-    if (v || w) {
+    if (v || vyv || w) {
       if (now - S.lastChassis > 50) {
         S.lastChassis = now;
-        wsSend({ type: "chassis", vx: +v.toFixed(3), vyaw: +w.toFixed(3) });
+        S.chassis = [v, vyv, w];
+        wsSend({ type: "chassis", vx: +v.toFixed(3),
+                 vy: +vyv.toFixed(3), vyaw: +w.toFixed(3) });
       }
-    } else if (S.chassis[0] || S.chassis[1]) {
-      S.chassis = [0, 0];
-      wsSend({ type: "chassis", vx: 0, vyaw: 0 });
+    } else if (S.chassis[0] || S.chassis[1] || S.chassis[2]) {
+      stopChassis();
     }
     return;
   }
@@ -753,6 +1186,8 @@ function bindNav() {
       document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
       $("tab-" + btn.dataset.tab).classList.add("active");
       if (btn.dataset.tab === "data") loadRecordings();
+      if (btn.dataset.tab === "nav") loadNav();
+      if (btn.dataset.tab === "control") renderHelp();
     };
   });
 }
@@ -850,13 +1285,82 @@ function bindButtons() {
   });
 
   document.querySelectorAll(".part-btn").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".part-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      S.part = btn.dataset.part;
-      releaseArm();
-      renderHelp();
-    };
+    btn.onclick = () => setPart(btn.dataset.part);
+  });
+  $("top-part").onchange = () => setPart($("top-part").value);
+  $("btn-takeover").onclick = () => setTakeover(!S.takeover);
+
+  // 导航 / 地图
+  $("btn-nav-refresh").onclick = navLoadMaps;
+  $("btn-nav-load").onclick = () => navLoadMap($("nav-map-select").value);
+  $("btn-map-start").onclick = async () => {
+    const r = await post({ action: "nav_start_map" });
+    navSetState((r && r.ok) ? "开始建图" : "开始建图失败: " + ((r && (r.error || r.message)) || ""));
+  };
+  $("btn-map-stop").onclick = async () => {
+    const r = await post({ action: "nav_stop_map" });
+    navSetState((r && r.ok) ? "停止建图；填地图名点「保存地图」，保存后会自动在新地图上定位"
+                            : "停止建图失败: " + ((r && (r.error || r.message)) || ""));
+  };
+  $("btn-map-save").onclick = async () => {
+    const name = $("nav-save-name").value.trim();
+    if (!name) { navSetState("请填写保存地图名"); return; }
+    const r = await post({ action: "nav_save_map", name });
+    if (!(r && r.ok)) {
+      navSetState("保存失败: " + ((r && (r.error || r.message)) || ""));
+      return;
+    }
+    await navLoadMaps();
+    await navLoadMap(name);
+    const r2 = await post({ action: "nav_loc", mode: 1, map: name });
+    navSetState((r2 && r2.ok)
+      ? ("已保存地图 " + name + "，已开始定位")
+      : ("已保存地图 " + name + "，定位失败: " + ((r2 && (r2.error || r2.message)) || "")));
+  };
+  $("btn-map-cancel").onclick = async () => {
+    const r = await post({ action: "nav_cancel_map" });
+    navSetState((r && r.ok) ? "已取消建图" : "取消失败: " + ((r && (r.error || r.message)) || ""));
+  };
+  $("btn-loc-toggle").onclick = toggleLocalization;
+  $("btn-point-record").onclick = async () => {
+    const name = $("nav-point-name").value.trim();
+    if (!name) { navSetState("请填写导航点名称"); return; }
+    const r = await post({ action: "nav_record_point", type: 1, name });
+    navSetState((r && r.ok) ? ("已记录当前点 " + name) : "记录失败: " + ((r && (r.error || r.message)) || ""));
+    if (r && r.ok) await navLoadPoints();
+  };
+  $("btn-point-record-click").onclick = async () => {
+    const name = $("nav-point-name").value.trim();
+    if (!name) { navSetState("请填写导航点名称"); return; }
+    if (!S.nav.click) { navSetState("请先在地图上点击位置"); return; }
+    const yaw = (+$("nav-point-yaw").value || 0) * Math.PI / 180;
+    const r = await post({ action: "nav_record_pose", map: S.nav.mapName, name,
+                           x: S.nav.click.x, y: S.nav.click.y, yaw });
+    navSetState((r && r.ok) ? ("已记录点击点 " + name) : "记录失败: " + ((r && (r.error || r.message)) || ""));
+    if (r && r.ok) await navLoadPoints();
+  };
+  $("btn-route-start").onclick = startNavRoute;
+  $("btn-route-stop").onclick = stopNavRoute;
+  $("btn-route-pause").onclick = pauseNavRoute;
+  $("btn-route-resume").onclick = resumeNavRoute;
+  $("btn-route-clear").onclick = () => {
+    S.nav.running = false; S.nav.paused = false; S.nav.route = [];
+    renderNavRoute(); drawNav();
+  };
+  $("nav-map").addEventListener("click", (ev) => {
+    const m = S.nav.map; if (!m) return;
+    const L = navLayout(); if (!L) return;
+    const cv = ev.currentTarget, rect = cv.getBoundingClientRect();
+    const cx = (ev.clientX - rect.left) * (cv.width / rect.width);
+    const cy = (ev.clientY - rect.top) * (cv.height / rect.height);
+    const [wx, wy] = navToWorld(L, cx, cy);
+    S.nav.click = { x: wx, y: wy };
+    if (S.nav.pose) {
+      $("nav-point-yaw").value = Math.round((S.nav.pose.yaw || 0) * 180 / Math.PI);
+    }
+    $("nav-map-hint").textContent = "点击位置: (" + wx.toFixed(3) + ", " + wy.toFixed(3) +
+      ")，朝向 " + $("nav-point-yaw").value + "°；在右侧填名称后“记录点击点”。";
+    S.nav.dirty = true; drawNav();
   });
 }
 
@@ -867,6 +1371,7 @@ function bindKeys() {
   };
   window.addEventListener("keydown", (e) => {
     if (ignore(e)) return;
+    if (!S.takeover) return;
     const k = e.key.toLowerCase();
     if (k === "shift") { S.keys.add("shift"); return; }
     if (["w", "a", "s", "d", "q", "e", "r", "f", "t", "g", "y", "h", "z", "x"].indexOf(k) < 0) return;
@@ -876,12 +1381,13 @@ function bindKeys() {
   window.addEventListener("keyup", (e) => {
     S.keys.delete(e.key.toLowerCase());
   });
-  window.addEventListener("blur", () => { S.keys.clear(); releaseArm(); });
+  window.addEventListener("blur", () => { S.keys.clear(); releaseArm(); stopChassis(); });
 }
 
 // ---------------------------------------------------------------- 启动
 bindNav(); bindButtons(); bindKeys(); renderHelp(); loadRecordings(); connect();
 setInterval(controlTick, 50);
+setInterval(() => { if (S.nav.dirty) drawNav(); navTick(); }, 100);
 setInterval(() => { $("p-clock").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false }); }, 1000);
 setInterval(() => { if (S.rec.on) { S.rec.frames += 0; } }, 1000);
 </script>
