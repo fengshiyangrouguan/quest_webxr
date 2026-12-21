@@ -301,3 +301,16 @@ PYTHONPATH=/home/xr/x2sdk/lib112b python3 scripts/goto_pose.py zero --dry-run # 
 | **手柄按键或握持无响应** | 确认已长按左手 `X` 键进入「接管」态；可在 URL 后拼接 `?raw=1` 查看实时原始按键读数。 |
 | **长按 `A+B` 无法回安全位** | 需先松开左右手的握持键（离合处于按住状态时系统会主动忽略 `A+B` 指令）。 |
 | **结束录制后长时间显示 `REC**` | 属于正常落盘等待（最大 `60 s`），若开启了 PC 副本同步还需等待网络传输完成，请勿提前中断服务。 |
+
+---
+
+## TODO
+
+PR #1 已处理 H.264 新 init 转发、晚连页面等待 `moof` 对齐以及客户端 MSE 重建；以下为后续待办：
+
+- [ ] **更新 init 缓存**：`relay/serve.py` 的 `_cache_init()` 和 `robot/bridge/tcp_input.py` 的 `init_lines` 当前只缓存第一次 init。相机编码器重建（例如通过 `cam_cfg` 改分辨率/码率）后，后续晚连页面仍会拿到旧 init；需要在新 init 到来时覆盖缓存。
+- [ ] **保证 init 先于视频发送**：桥接 `tcp_source` 当前先把新 TCP 连接加入广播集合，再在子线程发送 init，相机线程可能抢先发出视频片段。请在发送 init 前不要把连接加入广播集合，或用同一把锁保证顺序，避免 relay 的 init 缓存被视频片段污染。
+- [ ] **背压时保护 init**：`TcpForwarder._broadcast()` 队列满丢队首时可能丢掉 init；同时 `has_init` 不会回退。建议把 init 当控制消息优先发送，或丢弃后重置状态并重新发送 init。
+- [ ] **补充 H.264 对齐测试**：用合成的 `ftyp`/`moov`/`avcC`/`moof`/`mdat` 数据覆盖晚连、重发 init、队列丢包后的重新对齐；现有测试没有覆盖这条链路。
+- [ ] **确认首帧关键帧**：`moof` 只保证分片边界，不保证该分片从 IDR 开始；请验证晚连/重连后的首帧，必要时等待下一个关键帧。
+- [ ] **释放旧 MSE 资源**：`resetMse()` 重建时 revoke 旧 object URL / close 旧 MediaSource，避免频繁重连时积累旧资源。

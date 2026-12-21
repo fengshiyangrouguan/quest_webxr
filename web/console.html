@@ -487,6 +487,12 @@ function resetMse(cam, init) {
 function onH264(cam, b64) {
   const u8 = b64u8(b64);
   const st = MSE[cam] = MSE[cam] || { queue: [], init: [], ready: false };
+  if (isInit(u8)) {
+    // 桥接重连/重开流会重新下发 init 段: 重建 MSE 解码器, 否则旧 SourceBuffer
+    // 收到新时间线的分片会报 "RunSegmentParserLoop: stream parsing failed"。
+    st.ready = false;
+    st.init = [];
+  }
   if (!st.ready) {
     // init 段可能跨多个 chunk, 累积到出现 avcC 再建 MSE
     st.init.push(u8);

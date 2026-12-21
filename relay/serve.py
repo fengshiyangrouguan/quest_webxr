@@ -252,6 +252,11 @@ class TcpForwarder:
         # 一起没画面。现在读取只入队, 慢客户端只丢自己的旧视频。
         self.queues: dict[web.WebSocketResponse, asyncio.Queue] = {}
         self.pumps: dict[web.WebSocketResponse, asyncio.Task] = {}
+        # 新连接/丢包后必须等下一个 moof（分片起点）再开始转发该路视频:
+        # 否则客户端可能从分片中间（缺 moof 头的裸 mdat 负载）开始收流,
+        # Chromium MSE 报 "RunSegmentParserLoop: stream parsing failed"。
+        self.primed: dict[web.WebSocketResponse, set] = {}          # ws -> 已对齐的 cam 集合
+        self.has_init: dict[web.WebSocketResponse, set] = {}        # ws -> 已收到 init 的 cam 集合
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._run(), name="robot-tcp")
@@ -318,20 +323,55 @@ class TcpForwarder:
         if not self.clients:
             return
         text = line.decode("utf-8", "replace")
+        # 解析一次本行是不是 H.264 分片/init, 供下面按客户端做对齐判断
+        info = None
+        try:
+            m = json.loads(line)
+        except Exception:
+            m = None
+        if isinstance(m, dict) and m.get("type") == "h264":
+            try:
+                raw = base64.b64decode(m.get("data") or "")
+            except Exception:
+                return
+            info = {"cam": m.get("cam") or "?",
+                    "init": b"avcC" in raw,
+                    "start": raw[4:8] == b"moof"}
         for ws in list(self.clients):
             q = self.queues.get(ws)
             if q is None:
                 continue
+            if info is not None:
+                cam = info["cam"]
+                primed = self.primed.setdefault(ws, set())
+                inited = self.has_init.setdefault(ws, set())
+                if info["init"]:
+                    if cam in inited:
+                        # 机器人重连后来了新 init: 必须把它转发给客户端,
+                        # 页面凭它重建 MSE 解码器; 同时清掉对齐标记, 等下一个 moof 再恢复。
+                        primed.discard(cam)
+                        self.stats["resync"] = self.stats.get("resync", 0) + 1
+                    else:
+                        inited.add(cam)
+                elif cam not in primed:
+                    if not info["start"]:
+                        self.stats["skipped"] = self.stats.get("skipped", 0) + 1
+                        continue
+                    primed.add(cam)
             try:
                 q.put_nowait(text)
             except asyncio.QueueFull:
                 # 慢客户端: 丢最旧的一条, 保证它不拖累别人。
-                # 视频分片被丢会出现花屏/等待下一个关键帧, 但总比所有人卡死好。
+                # 丢包后该客户端的分片连续性已断, 等下一个 moof 重新对齐。
                 self.stats["drop"] = self.stats.get("drop", 0) + 1
+                self.primed[ws] = set()
                 try:
                     q.get_nowait()
                 except asyncio.QueueEmpty:
                     pass
+                if info is not None:
+                    # 当前视频行也不推, 等下一个 moof 再恢复
+                    continue
                 try:
                     q.put_nowait(text)
                 except asyncio.QueueFull:
@@ -350,12 +390,16 @@ class TcpForwarder:
     def new_client(self, ws) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
         self.queues[ws] = q
+        self.primed[ws] = set()
+        self.has_init[ws] = set()
         self.pumps[ws] = asyncio.create_task(self._pump(ws, q), name="ws-pump")
         return q
 
     def detach(self, ws) -> None:
         self.clients.discard(ws)
         self.queues.pop(ws, None)
+        self.primed.pop(ws, None)
+        self.has_init.pop(ws, None)
         task = self.pumps.pop(ws, None)
         if task is not None:
             task.cancel()
@@ -445,8 +489,9 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     q.put_nowait(json.dumps({"type": "xr_mode",
                              "mode": request.app.get("xr_mode", "idle")}))
     # 补发 H.264 init 段（mp4mux 只发一次，晚连的页面否则没有 moov）
-    for line in list(fwd.init_lines.values()):
+    for cam, line in list(fwd.init_lines.items()):
         q.put_nowait(line.decode("utf-8", "replace"))
+        fwd.has_init.setdefault(ws, set()).add(cam)
 
     window_start, window_n = time.time(), 0
     try:
