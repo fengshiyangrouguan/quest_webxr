@@ -17,6 +17,7 @@ class StatusMixin:
         with self.lock:
             dp = {s: tuple(self.dp[s]) for s in SIDES}
             grabbed = {s: self.grab[s] is not None for s in SIDES}
+            wrist = dict(self.wrist_offset)
         dev = {s: round(_dist(meas[s][0], self.home[s][0]) * 1000, 1)
                for s in SIDES if s in meas}
         # 位置模式: 这里报的是【手部增量位移】(mm), 不是速度。
@@ -53,6 +54,7 @@ class StatusMixin:
                 "move_tag": self.move_tag,
                 "pose_moves": self.pose_moves,
                 "arm_lock": self.arm_lock,
+                "wrist": {s: round(wrist.get(s, 0.0), 4) for s in SIDES},
                 "grip_max": GRIPPER_MAX,
                 "lift_max": LIFT_MAX,
                 "safe_joints": SAFE_JOINTS,

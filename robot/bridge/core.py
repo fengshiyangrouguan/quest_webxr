@@ -58,6 +58,7 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
         self.move_tag = ""              # 最近一次位形动作: "reset" / "to_safe"
         self.pose_moves = 0             # 位形动作完成计数 (页面据此判断回位结束)
         self.arm_lock = False           # 末端姿态锁 (锁定腕部, 控制台切换)
+        self.wrist_offset = {s: 0.0 for s in SIDES}  # 腕部精准模式偏移 (rad)
         self.aux_actual = {}
         self.last_input = 0.0
         self.running = True
@@ -174,6 +175,7 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
                 self.grab[s] = None
                 self.dp[s] = [0.0, 0.0, 0.0]
                 self.dq[s] = [0.0, 0.0, 0.0, 1.0]
+            self.wrist_offset = {s: 0.0 for s in SIDES}
             self.last_input = 0.0
         with self.aux_lock:
             self.chassis = [0.0, 0.0, 0.0]
@@ -207,15 +209,47 @@ class Bridge(StatusMixin, ServoMixin, ReaderMixin, AuxMixin, CameraMixin, ResetM
 
     def set_arm_lock(self, on):
         """控制台切换末端姿态锁; 只允许未抓取时改 (安全网)。"""
+        on = bool(on)
         with self.lock:
-            busy = any(self.grab[s] is not None for s in SIDES)
-        if busy:
-            print("  [lock] 忽略: 有抓取中", flush=True)
-            return False
-        self.arm_lock = bool(on)
+            if any(self.grab[s] is not None for s in SIDES):
+                print("  [lock] 忽略: 有抓取中", flush=True)
+                return False
+            changed = (on != self.arm_lock)
+            self.arm_lock = on
+            if changed or not on:
+                # 锁状态变化/退出锁定时清掉精准微调，避免下次抓取时姿态跳变。
+                self.wrist_offset = {s: 0.0 for s in SIDES}
         print("  [lock] 末端姿态锁 %s (to_safe -> %s)"
               % ("开" if self.arm_lock else "关",
                  "safe_lock" if self.arm_lock else "safe"), flush=True)
+        return True
+
+    def reset_wrist(self):
+        """把腕部精准偏移归零（回位/回安全位/急停时用）。"""
+        with self.lock:
+            self.wrist_offset = {s: 0.0 for s in SIDES}
+
+    def add_wrist_delta(self, side, delta):
+        """腕部精准模式：在当前锁定姿态上叠加一小步工具 z 轴转动。
+
+        只在末端姿态锁开启、且该侧已经 grab（离合按住）时生效，
+        避免没握持时在后台累积目标，重新抓取时发生跳变。
+        """
+        if side not in SIDES:
+            return False
+        try:
+            delta = float(delta)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(delta):
+            return False
+        with self.lock:
+            if (not self.arm_lock or self.grab[side] is None
+                    or self.resetting):
+                return False
+            value = self.wrist_offset[side] + delta
+            self.wrist_offset[side] = max(-config.WRIST_LIMIT,
+                                           min(config.WRIST_LIMIT, value))
         return True
 
     def set_delta(self, side, dp, dq):

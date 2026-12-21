@@ -5,7 +5,7 @@ import math
 import time
 
 from .config import SERVO_HZ, WATCHDOG, SIDES
-from .math3d import _dist, q_mul, q_norm
+from .math3d import _dist, q_from_rotvec, q_mul, q_norm
 from ..poses import LOCK_QUAT
 
 # 末端姿态锁的目标 (工具世界朝向, 对应 safe_lock 位形; 已归一化)
@@ -40,6 +40,7 @@ class ServoMixin:
                     grab = self.grab[side]
                     dp = tuple(self.dp[side])
                     dq = tuple(self.dq[side])
+                    wrist = self.wrist_offset[side]
 
                 if grab is not None:
                     # ---------- 位置模式: 绝对目标, 不做任何积分 ----------
@@ -50,8 +51,9 @@ class ServoMixin:
                     tz = grab[2] + dp[2]
                     qn = q_norm(q_mul(grab[3:7], dq))
                     if self.arm_lock:
-                        # 末端姿态锁: 只保留平移, 姿态固定到 safe_lock 的工具朝向
-                        qn = LOCK_Q
+                        # 末端姿态锁: 锁定安全位工具朝向；精准模式再绕工具 z 轴叠加偏移
+                        qn = q_norm(q_mul(
+                            LOCK_Q, q_from_rotvec((0.0, 0.0, wrist))))
 
                     hx, hy, hz = self.home[side][0]
                     dx, dy, dz = tx - hx, ty - hy, tz - hz

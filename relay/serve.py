@@ -62,6 +62,7 @@ DEFAULT_SETTINGS = {
     "voice_on": True,            # XR 语音提醒开关
     "voice_volume": 0.8,         # 0.0 ~ 1.0
     "arm_lock": False,           # 末端关节锁死（锁住腕部姿态）
+    "precision": False,          # 精准控制模式（左右摇杆微调腕部 j6）
     "grip_close": 0.0,           # 夹爪"闭合"目标位置 0 ~ 1.5 (0=完全闭合)
     "grip_threshold": 0.5,       # 扳机阈值 0.05 ~ 0.95 (超过=闭合, 低于阈值-6%=张开)
     "head_mode": "headset",      # headset | stick
@@ -70,12 +71,19 @@ DEFAULT_SETTINGS = {
 
 def load_settings() -> dict:
     out = dict(DEFAULT_SETTINGS)
+    stored = {}
     try:
         d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
         if isinstance(d, dict):
+            stored = d
             out.update({k: d[k] for k in DEFAULT_SETTINGS if k in d})
     except Exception:
         pass
+    # 兼容旧设置文件：以前只有 arm_lock，没有 precision 字段。
+    if "precision" not in stored and out.get("arm_lock"):
+        out["precision"] = True
+    if not out.get("arm_lock"):
+        out["precision"] = False
     return out
 
 
@@ -484,6 +492,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                              "volume": _vs["voice_volume"]}))
     q.put_nowait(json.dumps({"type": "arm_cfg",
                              "lock": _vs["arm_lock"],
+                             "precision": _vs["precision"],
                              "grip_close": _vs["grip_close"],
                              "grip_threshold": _vs["grip_threshold"]}))
     q.put_nowait(json.dumps({"type": "xr_mode",
@@ -740,6 +749,13 @@ async def action_handler(request: web.Request) -> web.Response:
     if action == "arm_cfg":
         cur = load_settings()
         lock = bool(data["lock"]) if "lock" in data else bool(cur["arm_lock"])
+        if "precision" in data:
+            precision = bool(data["precision"])
+        elif lock and not bool(cur["arm_lock"]):
+            # 打开腕部锁定时默认打开精准控制模式；页面随后可手动关闭。
+            precision = True
+        else:
+            precision = bool(cur.get("precision", False))
         try:
             gc = float(data.get("grip_close", cur["grip_close"]))
         except (TypeError, ValueError):
@@ -751,19 +767,22 @@ async def action_handler(request: web.Request) -> web.Response:
         gc = max(0.0, min(1.5, gc))
         gt = max(0.05, min(0.95, gt))
         lock_changed = (lock != bool(cur["arm_lock"]))
+        if not lock:
+            precision = False
         mode = request.app.get("xr_mode", "idle")
         if lock_changed and mode not in ("idle", None):
             return web.json_response(
                 {"ok": False, "error": "锁定只能在未激活态切换"},
                 status=400)
-        save_settings({"arm_lock": lock, "grip_close": gc,
-                       "grip_threshold": gt})
+        save_settings({"arm_lock": lock, "precision": precision,
+                       "grip_close": gc, "grip_threshold": gt})
         await fwd.broadcast(json.dumps(
-            {"type": "arm_cfg", "lock": lock, "grip_close": gc,
-             "grip_threshold": gt}))
+            {"type": "arm_cfg", "lock": lock, "precision": precision,
+             "grip_close": gc, "grip_threshold": gt}))
         if lock_changed:
             fwd.send(json.dumps({"type": "arm_lock", "on": lock}).encode())
         return web.json_response({"ok": True, "lock": lock,
+                                  "precision": precision,
                                   "grip_close": gc,
                                   "grip_threshold": gt})
 

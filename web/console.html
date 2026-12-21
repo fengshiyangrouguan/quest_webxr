@@ -148,6 +148,9 @@
 
       <div class="bar">
         <label><input type="checkbox" id="arm-lock"> 末端关节锁死</label>
+        <label title="腕部锁死时，用左右摇杆 X 轴分别微调左/右腕 j6；开启后底盘、升降台和手柄头部摇杆暂停">
+          <input type="checkbox" id="precision" disabled> 精准控制模式
+        </label>
         <label style="display:flex;align-items:center;gap:6px">夹爪闭合位置
           <input type="range" id="grip-close" min="0" max="1.5" step="0.05" style="width:150px">
           <b id="grip-close-txt">0.00</b>
@@ -159,8 +162,10 @@
         <span id="arm-cfg-note" class="hint" style="margin:0"></span>
       </div>
       <div class="hint">
-        末端姿态锁：锁定时工具世界朝向固定为「锁定安全位」的朝向，只有平移有效；
-        只能在未激活态切换。夹爪为阈值开关：扳机按过阈值 = 夹到「闭合位置」，低于阈值−6% = 张开。
+        末端姿态锁：锁定时工具世界朝向固定为「锁定安全位」的朝向，手部旋转无效、平移有效；
+        只能在未激活态切换。打开腕部锁死时默认打开「精准控制模式」，可用左右摇杆 X 轴分别微调左/右腕 j6，
+        此时底盘、升降台和手柄模式的头部摇杆暂停；手部平移仍可用（需按住对应握持）。
+        夹爪为阈值开关：扳机按过阈值 = 夹到「闭合位置」，低于阈值−6% = 张开。
       </div>
 
       <div class="cams">
@@ -317,7 +322,7 @@ const S = {
          pose: null, plan: [], localPlan: [], click: null, sys: null, nav2: null,
          loc: null, modules: null, dirty: true, running: false, paused: false,
          routeIndex: 0, routeDeadline: 0, routeNote: "" },
-  armCfg: { lock: false, grip_close: 0.0, grip_threshold: 0.5 },
+  armCfg: { lock: false, precision: false, grip_close: 0.0, grip_threshold: 0.5 },
   xrMode: "idle",
   lastChassis: 0, lastLift: 0, lastHead: 0,
   tcpAt: 0,
@@ -381,7 +386,8 @@ function connect() {
       fillVoice({ voice_on: m.on, voice_volume: m.volume });
     }
     else if (m.type === "arm_cfg") {
-      fillArmCfg({ arm_lock: m.lock, grip_close: m.grip_close,
+      fillArmCfg({ arm_lock: m.lock, precision: m.precision,
+                   grip_close: m.grip_close,
                    grip_threshold: m.grip_threshold });
     }
     else if (m.type === "xr_mode") {
@@ -637,14 +643,17 @@ async function applyVoiceCfg() {
 }
 function fillArmCfg(s) {
   const lock = !!(s && s.arm_lock);
+  const precision = !!(s && s.precision) && lock;
   let gc = (s && s.grip_close !== undefined) ? Number(s.grip_close) : 0;
   if (!isFinite(gc)) gc = 0;
   gc = Math.max(0, Math.min(1.5, gc));
   let gt = (s && s.grip_threshold !== undefined) ? Number(s.grip_threshold) : 0.5;
   if (!isFinite(gt)) gt = 0.5;
   gt = Math.max(0.1, Math.min(0.9, gt));
-  S.armCfg = { lock: lock, grip_close: gc, grip_threshold: gt };
+  S.armCfg = { lock: lock, precision: precision,
+               grip_close: gc, grip_threshold: gt };
   $("arm-lock").checked = lock;
+  $("precision").checked = precision;
   $("grip-close").value = gc;
   $("grip-close-txt").textContent = gc.toFixed(2);
   $("grip-th").value = Math.round(gt * 100);
@@ -655,6 +664,10 @@ function renderArmLockGate() {
   const idle = S.xrMode === "idle";
   $("arm-lock").disabled = !idle;
   $("arm-lock").title = idle ? "" : "只能在未激活态切换锁定";
+  $("precision").disabled = !$("arm-lock").checked;
+  $("precision").title = $("arm-lock").checked
+    ? "开启后左右摇杆 X 轴分别微调左/右腕 j6；会暂停摇杆对底盘、升降台和手柄头部的控制"
+    : "先打开腕部锁死";
 }
 async function applyArmCfg() {
   const wantLock = $("arm-lock").checked;
@@ -664,22 +677,27 @@ async function applyArmCfg() {
     $("arm-lock").checked = curLock;
     return;
   }
+  const wantPrecision = wantLock && $("precision").checked;
   const c = {
     lock: wantLock,
+    precision: wantPrecision,
     grip_close: +$("grip-close").value,
     grip_threshold: (+$("grip-th").value) / 100,
   };
   const r = await post(Object.assign({ action: "arm_cfg" }, c));
   if (r && r.ok) {
     $("arm-cfg-note").textContent = "已保存：锁死 " + (c.lock ? "开" : "关") +
+      " / 精准 " + (c.precision ? "开" : "关") +
       " / 闭合 " + c.grip_close.toFixed(2) + " / 阈值 " +
       Math.round(c.grip_threshold * 100) + "%";
-    fillArmCfg({ arm_lock: c.lock, grip_close: c.grip_close,
+    fillArmCfg({ arm_lock: c.lock, precision: c.precision,
+                 grip_close: c.grip_close,
                  grip_threshold: c.grip_threshold });
   } else {
     $("arm-cfg-note").textContent = (r && r.error) || "保存失败";
     if (S.armCfg) {
-      fillArmCfg({ arm_lock: S.armCfg.lock, grip_close: S.armCfg.grip_close,
+      fillArmCfg({ arm_lock: S.armCfg.lock, precision: S.armCfg.precision,
+                   grip_close: S.armCfg.grip_close,
                    grip_threshold: S.armCfg.grip_threshold });
     }
   }
@@ -1275,8 +1293,14 @@ function bindButtons() {
     }
   };
 
-  // 末端锁死 / 夹爪闭合位置 / 扳机阈值
-  $("arm-lock").onchange = applyArmCfg;
+  // 末端锁死 / 精准控制 / 夹爪闭合位置 / 扳机阈值
+  $("arm-lock").onchange = () => {
+    // 打开腕部锁死时默认打开精准控制模式；操作员可再手动取消。
+    $("precision").checked = $("arm-lock").checked;
+    renderArmLockGate();
+    applyArmCfg();
+  };
+  $("precision").onchange = applyArmCfg;
   $("grip-close").oninput = () => {
     $("grip-close-txt").textContent = (+$("grip-close").value).toFixed(2);
   };
